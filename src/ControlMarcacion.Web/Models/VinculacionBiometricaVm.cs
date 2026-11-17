@@ -36,7 +36,10 @@ public sealed record FilaVinculacionBiometricaVm(
     string Resultado,
     string? Motivo,
     IReadOnlyList<string> Diagnosticos,
-    bool EsConfirmable);
+    bool EsConfirmable,
+    string Direccion,
+    int MarcacionesProvisionalesCoincidentes,
+    string Operacion);
 
 public sealed class PrevisualizacionVinculacionBiometricaVm
 {
@@ -51,6 +54,7 @@ public sealed class PrevisualizacionVinculacionBiometricaVm
     public int TotalUsuarios { get; init; }
     public IReadOnlyList<FilaVinculacionBiometricaVm> Filas { get; init; } = [];
     public int Confirmables => Filas.Count(f => f.EsConfirmable);
+    public int IdentificacionesPendientes => Filas.Count(f => f.Direccion == "PinHaciaDniPendiente" && f.EsConfirmable);
     public int YaVinculados => Filas.Count(f => f.Resultado == "YaVinculada");
     public int Conflictos => Filas.Count(f => f.Resultado == "ConflictoVigencia");
     public int RevisionManual => Filas.Count(f => !f.EsConfirmable && f.Resultado != "YaVinculada" && f.Resultado != "ConflictoVigencia");
@@ -74,7 +78,8 @@ public sealed class ResultadoVinculacionBiometricaVm
     public Guid ConciliacionId { get; init; }
     public int Version { get; init; }
     public IReadOnlyList<FilaResultadoVinculacionBiometricaVm> Resultados { get; init; } = [];
-    public int Creadas => Resultados.Count(r => r.Resultado == "Creada");
+    public int Creadas => Resultados.Count(r => r.Resultado is "Creada" or "AmpliacionHistoricaCreada");
+    public int IdentificacionesPendientes => Resultados.Count(r => r.Resultado == "IdentificacionPendienteCreada");
     public int SinCambios => Resultados.Count(r => r.Resultado == "YaVinculada");
-    public int NoCreadas => Resultados.Count - Creadas - SinCambios;
+    public int NoCreadas => Resultados.Count - Creadas - IdentificacionesPendientes - SinCambios;
 }

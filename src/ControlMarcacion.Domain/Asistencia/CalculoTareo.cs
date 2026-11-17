@@ -202,6 +202,12 @@ public sealed record EntradaCalculo
     /// el cálculo solo conoce este último eslabón.
     /// </remarks>
     public JustificacionAplicable? Justificacion { get; init; }
+
+    /// <summary>
+    /// Ajuste autorizado del refrigerio para este día, en minutos (0–45). Si está presente,
+    /// reemplaza el descuento automático calculado por el turno. Introducido en F2.1.2.
+    /// </summary>
+    public int? AjusteRefrigerioMinutos { get; init; }
 }
 
 /// <summary>
@@ -1205,17 +1211,69 @@ public static class CalculadoraTareo
                 coincidenciaFeriadoDescanso);
         }
 
-        var trabajados = Math.Max(0, brutos - turno.MinutosRefrigerio);
+        // F2: si el turno declara una ventana horaria de refrigerio, el motor atribuye el
+        // refrigerio al tramo real donde cae (ordinario, HE25/HE35, trabajo en descanso,
+        // nocturno). Sin ventana, el motor cae al descuento escalar previo, que es lo que
+        // conservan los turnos históricos.
+        var refrigerio = RefrigerioDeJornada(turno, entrada.Fecha);
+
+        // F2.1.2-cierre: el umbral `UmbralSalidaRefrigerio` queda SIN efecto automático en
+        // el motor. La política de GCA pasó de "automático por salida ≤ 15:00" a "edición
+        // directa autorizada por coordinador/admin" vía `AjusteRefrigerio`. El campo del
+        // turno se conserva como referencia para la revisión manual, pero no modifica el
+        // cálculo. El ajuste explícito del día sigue teniendo precedencia.
+        const bool umbralSuprimeRefrigerio = false;
+
+        // Cuando el umbral suprime el refrigerio, también se suprime su ventana para el
+        // resto del reparto y para el cómputo nocturno — de lo contrario la ventana seguiría
+        // descontando los 45 minutos del tramo y volvería a aparecer el descuento.
+        var refrigerioActivo = umbralSuprimeRefrigerio ? null : refrigerio;
+
+        // F2.1.2: ajuste manual autorizado. Reemplaza el descuento automático (escalar o
+        // ventana) por el valor exacto que el coordinador registró. La ventana se desactiva
+        // también para que ni Repartir ni los nocturnos vuelvan a restarla. Nunca se suma;
+        // siempre reemplaza.
+        int refrigerioEnJornada;
+        if (entrada.AjusteRefrigerioMinutos is { } ajuste)
+        {
+            refrigerioEnJornada = Math.Clamp(ajuste, 0, 45);
+            refrigerioActivo = null;
+        }
+        else
+        {
+            refrigerioEnJornada = umbralSuprimeRefrigerio
+                ? 0
+                : refrigerioActivo is { } r
+                    ? MinutosEnComun(inicioComputo, finComputo, r.Inicio, r.Fin)
+                    : turno.MinutosRefrigerio;
+        }
+
+        var trabajados = Math.Max(0, brutos - refrigerioEnJornada);
 
         var (ordinarios, extras, reparto) = Repartir(
             entrada.Fecha, turno, inicioComputo, finComputo, trabajados,
-            tipoDiaNoLaborable, esRegimenRotativoSemanal);
+            tipoDiaNoLaborable, esRegimenRotativoSemanal, refrigerioActivo);
         var extra25 = Math.Min(extras, MinutosExtraAlVeinticinco);
         var extra35 = extras - extra25;
 
         var tardanza = CalcularTardanza(entradaReal, inicioTurno, minutosRecuperados);
         var salidaAnticipada = CalcularSalidaAnticipada(salidaReal, turno, entrada.Fecha);
-        var nocturnos = MinutosEnFranjaNocturna(inicioComputo, finComputo);
+
+        // F2.1: en sábado extraordinario (laborable, no rotación, no feriado) el día se
+        // reparte íntegro como HE desde el primer minuto. No existe cierre oficial que la
+        // salida pueda contradecir, así que la "salida anticipada" no aplica: terminar a las
+        // 15:00, 17:00 o 19:00 no infringe un horario ordinario que no corresponde.
+        if (entrada.Fecha.DayOfWeek == DayOfWeek.Saturday
+            && tipoDiaNoLaborable == TipoDiaNoLaborable.Ninguno
+            && !esRegimenRotativoSemanal)
+        {
+            salidaAnticipada = 0;
+        }
+        var nocturnosFisicos = MinutosEnFranjaNocturna(inicioComputo, finComputo);
+        var refrigerioNocturno = refrigerioActivo is { } rN
+            ? MinutosEnFranjaNocturna(rN.Inicio, rN.Fin)
+            : 0;
+        var nocturnos = Math.Max(0, nocturnosFisicos - refrigerioNocturno);
 
         // De lunes a viernes el sobretiempo es la cola posterior al fin del turno. El
         // sábado, en cambio, empieza con la jornada y termina al entrar al domingo: desde
@@ -1289,7 +1347,8 @@ public static class CalculadoraTareo
         DateTime finComputo,
         int trabajados,
         TipoDiaNoLaborable tipoDiaNoLaborable,
-        bool esTrabajoProgramadoEnRotacion)
+        bool esTrabajoProgramadoEnRotacion,
+        (DateTime Inicio, DateTime Fin)? refrigerio)
     {
         if (fecha.DayOfWeek == DayOfWeek.Sunday && !esTrabajoProgramadoEnRotacion)
         {
@@ -1316,9 +1375,30 @@ public static class CalculadoraTareo
         {
             var inicioDomingo = fecha.AddDays(1).ToDateTime(TimeOnly.MinValue);
             var finTramoSabado = finComputo < inicioDomingo ? finComputo : inicioDomingo;
-            var minutosSabado = Math.Max(0, (int)(finTramoSabado - inicioComputo).TotalMinutes);
-            var extrasSabado = Math.Min(trabajados, minutosSabado);
-            var minutosDomingo = trabajados - extrasSabado;
+            var minutosSabadoFisico = Math.Max(0, (int)(finTramoSabado - inicioComputo).TotalMinutes);
+            var minutosDomingoFisico = Math.Max(0, (int)(finComputo - inicioDomingo).TotalMinutes);
+
+            int extrasSabado;
+            int minutosDomingo;
+
+            // F2: con ventana de refrigerio se atribuye el refrigerio al tramo real donde cae.
+            // El sábado 19:00→domingo 05:21 con refrigerio sábado 21:30-22:15 debe mostrar
+            // HE sábado efectivo 255 y HE100 domingo 321, no 300 y 276.
+            if (refrigerio is { } rS)
+            {
+                var refSabado = MinutosEnComun(inicioComputo, finTramoSabado, rS.Inicio, rS.Fin);
+                var refDomingo = MinutosEnComun(inicioDomingo, finComputo, rS.Inicio, rS.Fin);
+                extrasSabado = Math.Max(0, minutosSabadoFisico - refSabado);
+                minutosDomingo = Math.Max(0, minutosDomingoFisico - refDomingo);
+            }
+            else
+            {
+                // Comportamiento histórico (pre-F2): el escalar global se descuenta del tramo
+                // sábado primero. Se conserva exactamente para no romper los tests existentes
+                // que no definen ventana.
+                extrasSabado = Math.Min(trabajados, minutosSabadoFisico);
+                minutosDomingo = trabajados - extrasSabado;
+            }
 
             return minutosDomingo == 0
                 ? (0, extrasSabado, "sábado: todo el tiempo trabajado es sobretiempo")
@@ -1329,10 +1409,49 @@ public static class CalculadoraTareo
 
         var corte = FinTurno(turno, fecha);
         var finOrdinario = finComputo < corte ? finComputo : corte;
-        var antesDelCorte = Math.Max(0, (int)(finOrdinario - inicioComputo).TotalMinutes);
-        var ordinarios = Math.Min(trabajados, antesDelCorte);
+        var antesDelCorteFisico = Math.Max(0, (int)(finOrdinario - inicioComputo).TotalMinutes);
+
+        int ordinarios;
+
+        if (refrigerio is { } rL)
+        {
+            // F2: proteger el tramo ordinario de que el refrigerio escalar consuma minutos de
+            // sobretiempo. Para 07:00–17:36 con refrigerio dentro del tramo ordinario, el
+            // ordinario efectivo es 621 − 45 = 576 y los 15 min restantes son HE25.
+            var refrigerioEnOrdinario = MinutosEnComun(inicioComputo, finOrdinario, rL.Inicio, rL.Fin);
+            var antesDelCorteEfectivo = Math.Max(0, antesDelCorteFisico - refrigerioEnOrdinario);
+            ordinarios = Math.Min(trabajados, antesDelCorteEfectivo);
+        }
+        else
+        {
+            ordinarios = Math.Min(trabajados, antesDelCorteFisico);
+        }
 
         return (ordinarios, trabajados - ordinarios, null);
+    }
+
+    /// <summary>
+    /// Intervalo del refrigerio del turno anclado a la jornada que se calcula.
+    /// </summary>
+    /// <remarks>
+    /// Nulo cuando el turno no declara ventana. En un turno que cruza medianoche, las horas
+    /// menores que <see cref="Turno.HoraInicio"/> se anclan al día siguiente, igual que las
+    /// ventanas de permiso en <see cref="AnclarEnLaJornada"/>. Si <see cref="Turno.HoraFinRefrigerio"/>
+    /// es menor o igual a <see cref="Turno.HoraInicioRefrigerio"/> tras anclar, se devuelve
+    /// nulo: un intervalo degenerado es señal de configuración inválida que el validador del
+    /// turno debe rechazar antes de llegar al cálculo.
+    /// </remarks>
+    private static (DateTime Inicio, DateTime Fin)? RefrigerioDeJornada(Turno turno, DateOnly fecha)
+    {
+        if (turno.HoraInicioRefrigerio is not { } hi || turno.HoraFinRefrigerio is not { } hf)
+        {
+            return null;
+        }
+
+        var inicio = AnclarEnLaJornada(hi, turno, fecha);
+        var fin = AnclarEnLaJornada(hf, turno, fecha);
+
+        return fin > inicio ? (inicio, fin) : null;
     }
 
     /// <summary>

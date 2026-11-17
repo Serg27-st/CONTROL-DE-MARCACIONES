@@ -6,7 +6,7 @@ public interface IExportadorMarcacionesProvisionales
 {
     byte[] Exportar(
         IReadOnlyList<JornadaProvisionalDto> jornadas,
-        string equipoDescripcion,
+        AlcanceExportacionProvisional alcance,
         DateOnly fechaInicio,
         DateOnly fechaFin,
         string? usuario,

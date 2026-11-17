@@ -115,6 +115,51 @@ public sealed record CatalogoCreadoEnCarga(
     string Nombre);
 
 /// <summary>
+/// Una opción del catálogo que puede elegirse en el aviso de error para corregir una
+/// referencia ambigua o desconocida de la plantilla.
+/// </summary>
+public sealed record OpcionCatalogoCargaMasiva(
+    long Id,
+    string Codigo,
+    string Nombre,
+    long? PadreId,
+    string? Padre);
+
+/// <summary>
+/// Corrección explícita que mapea la clave que trae la plantilla a un elemento del
+/// catálogo existente. Se aplica a <b>todas</b> las filas con la misma referencia, dentro
+/// del mismo contexto (empresa para la unidad, unidad para el equipo).
+/// </summary>
+/// <remarks>
+/// El sistema no aprende el mapeo: la corrección vale para esta carga nada más. Si mañana
+/// llega otro padrón con la misma escritura, el usuario volverá a elegir. Es deliberado
+/// mientras no exista una tabla <c>alias_*</c> persistida con autor y auditoría.
+/// </remarks>
+public sealed record CorreccionUnidadCargaMasiva(
+    string Contexto,
+    string Clave,
+    long UnidadId);
+
+/// <inheritdoc cref="CorreccionUnidadCargaMasiva"/>
+public sealed record CorreccionEquipoCargaMasiva(
+    string Contexto,
+    string Clave,
+    long EquipoId);
+
+/// <summary>
+/// Conjunto de correcciones que el usuario eligió desde el aviso de error. Vacío por
+/// omisión: la mayoría de las cargas no necesitan corregir nada.
+/// </summary>
+public sealed record CorreccionesCargaMasiva(
+    IReadOnlyList<CorreccionUnidadCargaMasiva> Unidades,
+    IReadOnlyList<CorreccionEquipoCargaMasiva> Equipos)
+{
+    public static readonly CorreccionesCargaMasiva Vacia = new([], []);
+
+    public bool TieneCorrecciones => Unidades.Count > 0 || Equipos.Count > 0;
+}
+
+/// <summary>
 /// Resultado de procesar el archivo.
 /// </summary>
 /// <remarks>

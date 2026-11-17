@@ -81,7 +81,7 @@ public class PeriodoLaboral : EntidadBase
             if (planta.PlantaId <= 0)
             {
                 throw new ReglaNegocioException(
-                    "La asignación del periodo laboral debe indicar una planta válida.");
+                    "La asignación del periodo laboral debe indicar una unidad válida.");
             }
 
             if (planta.FechaInicio < FechaIngreso
@@ -108,7 +108,7 @@ public class PeriodoLaboral : EntidadBase
                 || finAnterior.AddDays(1) != plantas[i].FechaInicio)
             {
                 throw new ReglaNegocioException(
-                    "La historia de planta no puede contener días sin una planta asignada.");
+                    "La historia de unidad no puede contener días sin una unidad asignada.");
             }
         }
 
@@ -165,7 +165,7 @@ public class PeriodoLaboral : EntidadBase
             0 => null,
             1 => vigentes[0].PlantaId,
             _ => throw new ReglaNegocioException(
-                $"El vínculo laboral tiene más de una planta vigente el {fecha:dd/MM/yyyy}.")
+                $"El vínculo laboral tiene más de una unidad vigente el {fecha:dd/MM/yyyy}.")
         };
     }
 

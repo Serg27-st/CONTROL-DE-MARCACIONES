@@ -9,6 +9,13 @@
     var r = Model.Resultado;
     var resumen = Model.Resumen;
 
+    // F2.1.2: ajustes de refrigerio vigentes (aprobados, sin requerir revisión) indexados
+    // por (trabajador, fecha). La vista los usa para mostrar el valor actual y permitir
+    // edición directa inline.
+    var ajustesRefrigerio = ViewBag.AjustesRefrigerio as
+        IReadOnlyDictionary<(long, DateOnly), AjusteRefrigerioListaDto>
+        ?? new Dictionary<(long, DateOnly), AjusteRefrigerioListaDto>();
+
 
     // Los minutos se guardan enteros y se presentan en h:mm. La conversión es
     // presentación pura: el dato que viaja y se paga sigue siendo el minuto.
@@ -560,6 +567,31 @@
                                     {
                                         <span class="etiqueta etiqueta-justificada">Feriado +100%</span>
                                     }
+
+                                    @{
+                                        var claveAj = (persona.TrabajadorId, t.Fecha);
+                                        var ajVig = ajustesRefrigerio.TryGetValue(claveAj, out var aj) ? aj : null;
+                                    }
+                                    <details class="en-linea">
+                                        <summary class="boton boton-secundario boton-chico">
+                                            Refrigerio: @(ajVig is null ? "automático" : $"{ajVig.MinutosDescuentoCorregido} min")
+                                        </summary>
+                                        <form method="post" asp-controller="AjustesRefrigerio" asp-action="Registrar">
+                                            @Html.AntiForgeryToken()
+                                            <input type="hidden" name="periodoId" value="@Model.PeriodoId" />
+                                            <input type="hidden" name="TrabajadorId" value="@persona.TrabajadorId" />
+                                            <input type="hidden" name="Fecha" value="@t.Fecha.ToString("yyyy-MM-dd")" />
+                                            <label>Minutos (0 o 45)</label>
+                                            <input name="MinutosDescuentoCorregido" type="number" min="0" max="45"
+                                                   value="@(ajVig?.MinutosDescuentoCorregido ?? 45)" required />
+                                            <label>Motivo</label>
+                                            <input name="Motivo" required minlength="5" maxlength="500"
+                                                   placeholder="Motivo de la corrección" />
+                                            <button type="submit" class="boton boton-primario boton-chico">
+                                                Guardar refrigerio
+                                            </button>
+                                        </form>
+                                    </details>
                                 </td>
                             </tr>
 

@@ -107,6 +107,7 @@ servicios.AddScoped<IConsultaTrabajadores, ConsultaTrabajadores>();
         servicios.AddScoped<IServicioPeriodos, ServicioPeriodos>();
         servicios.AddScoped<IServicioSolicitudes, ServicioSolicitudes>();
         servicios.AddScoped<IServicioJustificaciones, ServicioJustificaciones>();
+        servicios.AddScoped<IServicioAjusteRefrigerio, ServicioAjusteRefrigerio>();
         servicios.AddScoped<IServicioReportes, ServicioReportes>();
         servicios.AddScoped<IExportadorReportesExcel, ExportadorReportesExcel>();
         servicios.AddScoped<IServicioReintegrosTareo, ServicioReintegrosTareo>();

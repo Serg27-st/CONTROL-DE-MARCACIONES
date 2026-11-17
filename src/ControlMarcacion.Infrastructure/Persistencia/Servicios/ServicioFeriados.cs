@@ -80,7 +80,7 @@ internal sealed class ServicioFeriados(
 
             if (!existePlanta)
             {
-                throw new RecursoNoEncontradoException("la planta", plantaId);
+                throw new RecursoNoEncontradoException("la unidad", plantaId);
             }
         }
 

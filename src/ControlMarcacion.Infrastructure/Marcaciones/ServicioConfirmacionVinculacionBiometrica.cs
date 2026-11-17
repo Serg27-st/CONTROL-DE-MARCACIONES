@@ -202,6 +202,7 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
         }
 
         decision.TrabajadorId = evidencia!.TrabajadorId;
+        decision.DocumentoOperativo = evidencia.NumeroDocumento;
         decision.BaseConfirmacion = BaseConfirmacionVinculacion.EvidenciaDocumental;
         decision.NaturalezaVigencia = solicitud.FechaInicio < DateOnly.FromDateTime(ahora)
             ? NaturalezaVigenciaVinculacion.Acreditada
@@ -233,7 +234,7 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
         if (resultado.TrabajadorId != evidencia.TrabajadorId)
         {
             decision.Resultado = ResultadoDecisionVinculacion.Rechazada;
-            decision.MotivoResultado = "La evidencia no corresponde a un trabajador único de la planta.";
+            decision.MotivoResultado = "La evidencia no corresponde a un trabajador único de la unidad.";
         }
         else if (resultado.Estado == EstadoConciliacionBiometrica.YaVinculadoCorrectamente)
         {
@@ -296,8 +297,10 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
             .ConfigureAwait(false);
         var resultado = simulacion.Registros.Single();
         decision.TrabajadorId = resultado.TrabajadorId;
+        decision.DocumentoOperativo = resultado.DocumentoCandidato;
         decision.Diagnosticos = string.Join(',', resultado.Diagnosticos);
 
+        long? tipoDocumentoTrabajador = null;
         if (resultado.TrabajadorId is { } trabajadorId)
         {
             var identidad = await contexto.Trabajadores.AsNoTracking()
@@ -305,14 +308,94 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
                 .Select(t => new { t.TipoDocumentoId, t.NumeroDocumento })
                 .SingleAsync(cancelacion)
                 .ConfigureAwait(false);
+            tipoDocumentoTrabajador = identidad.TipoDocumentoId;
             decision.HuellaEvidencia = HuellaOperativa(
                 lote, decision, usuario, identidad.NumeroDocumento, identidad.TipoDocumentoId);
         }
 
-        if (resultado.Estado == EstadoConciliacionBiometrica.YaVinculadoCorrectamente)
+        var ampliacion = resultado.TrabajadorId is { } trabajadorParaAmpliar
+            ? await EvaluarAmpliacionHistoricaAsync(
+                    trabajadorParaAmpliar,
+                    solicitud.EquipoId,
+                    usuario.Pin,
+                    solicitud.FechaInicio,
+                    solicitud.FechaFin,
+                    lote.PlantaId,
+                    cancelacion)
+                .ConfigureAwait(false)
+            : null;
+        if (ampliacion is not null)
+        {
+            decision.FechaFin = ampliacion.FechaFin;
+            var diagnostico = ampliacion.YaExiste
+                ? DiagnosticoConciliacionBiometrica.AmpliacionHistoricaYaExistente
+                : ampliacion.EsValida
+                    ? DiagnosticoConciliacionBiometrica.AmpliacionHistoricaPropuesta
+                    : DiagnosticoConciliacionBiometrica.AmpliacionHistoricaNoConsecutiva;
+            decision.Diagnosticos = AgregarDiagnostico(decision.Diagnosticos, diagnostico.ToString());
+            decision.HuellaEvidencia = HuellaOperativa(
+                lote,
+                decision,
+                usuario,
+                decision.DocumentoOperativo!,
+                tipoDocumentoTrabajador!.Value);
+        }
+
+        var marcacionesPendientes = 0;
+        if (resultado.TrabajadorId is null
+            && resultado.Estado == EstadoConciliacionBiometrica.TrabajadorNoEncontrado
+            && decision.DocumentoOperativo is { Length: 8 } documentoPendiente
+            && documentoPendiente.All(char.IsAsciiDigit))
+        {
+            marcacionesPendientes = await ContarPmvNoResueltoAsync(
+                    solicitud.EquipoId,
+                    usuario.Pin,
+                    solicitud.FechaInicio,
+                    solicitud.FechaFin,
+                    cancelacion)
+                .ConfigureAwait(false);
+            if (marcacionesPendientes > 0)
+            {
+                decision.Diagnosticos = AgregarDiagnostico(
+                    decision.Diagnosticos,
+                    DiagnosticoConciliacionBiometrica.MarcacionesProvisionalesSinTrabajadorCoincidentes.ToString());
+                decision.HuellaEvidencia = HuellaOperativaPendiente(lote, decision, usuario, documentoPendiente);
+            }
+        }
+
+        if (ampliacion is { YaExiste: true })
+        {
+            decision.Resultado = ResultadoDecisionVinculacion.YaAmpliadaHistoricamente;
+            decision.MotivoResultado = "La ampliación histórica solicitada ya existe.";
+        }
+        else if (ampliacion is { EsValida: true })
+        {
+            decision.Resultado = ResultadoDecisionVinculacion.Pendiente;
+            decision.MotivoResultado = null;
+        }
+        else if (ampliacion is not null)
+        {
+            decision.Resultado = ampliacion.EsConflicto
+                ? ResultadoDecisionVinculacion.ConflictoVigencia
+                : ResultadoDecisionVinculacion.RevisionManual;
+            decision.MotivoResultado = ampliacion.Motivo;
+        }
+        else if (resultado.Estado == EstadoConciliacionBiometrica.YaVinculadoCorrectamente)
         {
             decision.Resultado = ResultadoDecisionVinculacion.YaVinculada;
             decision.MotivoResultado = "La vinculación ya existe en la fecha solicitada.";
+        }
+        else if (marcacionesPendientes > 0
+                 && !await ExisteIdentificacionPendienteConflictivaAsync(
+                     solicitud.EquipoId,
+                     usuario.Pin,
+                     decision.DocumentoOperativo!,
+                     solicitud.FechaInicio,
+                     solicitud.FechaFin,
+                     cancelacion).ConfigureAwait(false))
+        {
+            decision.Resultado = ResultadoDecisionVinculacion.Pendiente;
+            decision.MotivoResultado = null;
         }
         else if (resultado.Estado != EstadoConciliacionBiometrica.CoincidenciaOperativaUserUConfirmable)
         {
@@ -357,8 +440,8 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
 
         decision.HuellaEstado = await CalcularHuellaEstadoAsync(decision, cancelacion).ConfigureAwait(false);
         decision.ClaveIdempotencia = Hash(
-            $"{lote.IdentificadorPublico}|{usuario.IndiceRegistro}|{decision.TrabajadorId}|" +
-            $"{solicitud.EquipoId}|{usuario.Pin}|{solicitud.FechaInicio:yyyyMMdd}|{solicitud.FechaFin:yyyyMMdd}");
+            $"{lote.IdentificadorPublico}|{usuario.IndiceRegistro}|{decision.TrabajadorId}|{decision.DocumentoOperativo}|" +
+            $"{solicitud.EquipoId}|{usuario.Pin}|{decision.FechaInicio:yyyyMMdd}|{decision.FechaFin:yyyyMMdd}");
         return decision;
     }
 
@@ -392,8 +475,19 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
                 return Resultado(decision);
             }
 
+            if (decision.TrabajadorId is null)
+            {
+                var resultadoPendiente = await ConfirmarIdentificacionPendienteAsync(decision, cancelacion)
+                    .ConfigureAwait(false);
+                await transaccionSqlite.CommitAsync(cancelacion).ConfigureAwait(false);
+                return resultadoPendiente;
+            }
+
+            var esAmpliacionHistorica = EsAmpliacionHistorica(decision);
             var evidenciaCoincide = decision.BaseConfirmacion == BaseConfirmacionVinculacion.ReglaOperativaUserU
-                ? await EvidenciaOperativaCoincideAsync(decision, cancelacion).ConfigureAwait(false)
+                ? esAmpliacionHistorica
+                    ? await EvidenciaOperativaAmpliacionCoincideAsync(decision, cancelacion).ConfigureAwait(false)
+                    : await EvidenciaOperativaCoincideAsync(decision, cancelacion).ConfigureAwait(false)
                 : await EvidenciaDocumentalCoincideAsync(decision, cancelacion).ConfigureAwait(false);
             if (!evidenciaCoincide)
             {
@@ -402,6 +496,39 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
                 await GuardarResultadoAsync(decision, cancelacion).ConfigureAwait(false);
                 await transaccionSqlite.CommitAsync(cancelacion).ConfigureAwait(false);
                 return Resultado(decision);
+            }
+
+            if (esAmpliacionHistorica)
+            {
+                var ampliacionActual = await EvaluarAmpliacionHistoricaAsync(
+                        decision.TrabajadorId!.Value,
+                        decision.EquipoId,
+                        decision.Pin,
+                        decision.FechaInicio,
+                        decision.FechaFin,
+                        decision.Conciliacion.PlantaId,
+                        cancelacion)
+                    .ConfigureAwait(false);
+                if (ampliacionActual is { YaExiste: true })
+                {
+                    decision.Resultado = ResultadoDecisionVinculacion.YaAmpliadaHistoricamente;
+                    decision.MotivoResultado = "La ampliación histórica ya fue aplicada.";
+                    await GuardarResultadoAsync(decision, cancelacion).ConfigureAwait(false);
+                    await transaccionSqlite.CommitAsync(cancelacion).ConfigureAwait(false);
+                    return Resultado(decision);
+                }
+                if (ampliacionActual is not { EsValida: true }
+                    || ampliacionActual.FechaFin != decision.FechaFin)
+                {
+                    decision.Resultado = ampliacionActual?.EsConflicto == true
+                        ? ResultadoDecisionVinculacion.ConflictoVigencia
+                        : ResultadoDecisionVinculacion.PropuestaDesactualizada;
+                    decision.MotivoResultado = ampliacionActual?.Motivo
+                        ?? "La asignación consecutiva cambió desde la previsualización.";
+                    await GuardarResultadoAsync(decision, cancelacion).ConfigureAwait(false);
+                    await transaccionSqlite.CommitAsync(cancelacion).ConfigureAwait(false);
+                    return Resultado(decision);
+                }
             }
 
             var huellaActual = await CalcularHuellaEstadoAsync(decision, cancelacion).ConfigureAwait(false);
@@ -441,12 +568,15 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
                 CreadoPor = autorizacion.Usuario
             };
             contexto.AsignacionesMarcador.Add(asignacion);
-            decision.Resultado = ResultadoDecisionVinculacion.Creada;
+            decision.Resultado = esAmpliacionHistorica
+                ? ResultadoDecisionVinculacion.AmpliacionHistoricaCreada
+                : ResultadoDecisionVinculacion.Creada;
             decision.MotivoResultado = null;
             decision.ConfirmadaPor = autorizacion.Usuario;
             decision.ConfirmadaEn = DateTime.Now;
             await contexto.SaveChangesAsync(cancelacion).ConfigureAwait(false);
             decision.AsignacionMarcadorId = asignacion.Id;
+            await ConciliarIdentificacionesPendientesAsync(decision, asignacion, cancelacion).ConfigureAwait(false);
             await contexto.SaveChangesAsync(cancelacion).ConfigureAwait(false);
             await transaccionSqlite.CommitAsync(cancelacion).ConfigureAwait(false);
             return Resultado(decision);
@@ -456,6 +586,86 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
             contexto.Database.UseTransaction(null);
             await contexto.Database.CloseConnectionAsync().ConfigureAwait(false);
         }
+    }
+
+    private async Task<ResultadoDecisionConfirmacionBiometrica> ConfirmarIdentificacionPendienteAsync(
+        DecisionVinculacionBiometrica decision,
+        CancellationToken cancelacion)
+    {
+        if (decision.BaseConfirmacion != BaseConfirmacionVinculacion.ReglaOperativaUserU
+            || decision.DocumentoOperativo is not { Length: 8 } documento
+            || !documento.All(char.IsAsciiDigit)
+            || decision.Conciliacion is null
+            || decision.Conciliacion.VersionPoliticaIdentidad != VersionPoliticaIdentidad
+            || await ContarPmvNoResueltoAsync(
+                decision.EquipoId, decision.Pin, decision.FechaInicio, decision.FechaFin, cancelacion)
+                .ConfigureAwait(false) == 0)
+        {
+            decision.Resultado = ResultadoDecisionVinculacion.PropuestaDesactualizada;
+            decision.MotivoResultado = "Ya no existen marcaciones provisionales sin resolver para el equipo y PIN.";
+            await GuardarResultadoAsync(decision, cancelacion).ConfigureAwait(false);
+            return Resultado(decision);
+        }
+
+        var huellaEsperada = HuellaOperativaPendiente(
+            decision.Conciliacion,
+            decision,
+            new UsuarioZktecoLeido(
+                decision.IndiceRegistro, decision.UidRegistro, decision.Pin, documento,
+                false, false, EstadoRegistroUsuarioZkteco.LeidoConAdvertencias,
+                EstadoCandidatoIdentidadZkteco.NoVerificado, []),
+            documento);
+        if (!CryptographicOperations.FixedTimeEquals(
+                Encoding.ASCII.GetBytes(huellaEsperada),
+                Encoding.ASCII.GetBytes(decision.HuellaEvidencia)))
+        {
+            decision.Resultado = ResultadoDecisionVinculacion.EvidenciaInsuficiente;
+            decision.MotivoResultado = "La identificación operativa cambió desde la previsualización.";
+            await GuardarResultadoAsync(decision, cancelacion).ConfigureAwait(false);
+            return Resultado(decision);
+        }
+
+        var existentes = await contexto.IdentificacionesOperativasBiometricas
+            .Where(x => x.EquipoId == decision.EquipoId
+                && x.Pin == decision.Pin
+                && x.Estado == EstadoIdentificacionOperativaBiometrica.Pendiente
+                && (decision.FechaFin == null || x.FechaInicio <= decision.FechaFin)
+                && (x.FechaFin == null || x.FechaFin >= decision.FechaInicio))
+            .ToListAsync(cancelacion).ConfigureAwait(false);
+        if (existentes.Any(x => !string.Equals(x.NumeroDocumento, documento, StringComparison.Ordinal)))
+        {
+            decision.Resultado = ResultadoDecisionVinculacion.ConflictoVigencia;
+            decision.MotivoResultado = "Existe otro DNI operativo pendiente para el mismo equipo, PIN y vigencia.";
+            await GuardarResultadoAsync(decision, cancelacion).ConfigureAwait(false);
+            return Resultado(decision);
+        }
+
+        var identificacionIdentica = existentes.Any(x =>
+            string.Equals(x.NumeroDocumento, documento, StringComparison.Ordinal)
+            && x.FechaInicio == decision.FechaInicio
+            && x.FechaFin == decision.FechaFin);
+        if (!identificacionIdentica)
+        {
+            contexto.IdentificacionesOperativasBiometricas.Add(new IdentificacionOperativaBiometrica
+            {
+                EquipoId = decision.EquipoId,
+                Pin = decision.Pin,
+                NumeroDocumento = documento,
+                FechaInicio = decision.FechaInicio,
+                FechaFin = decision.FechaFin,
+                HuellaRespaldo = decision.Conciliacion.HuellaRespaldo,
+                DecisionOrigenId = decision.Id,
+                Estado = EstadoIdentificacionOperativaBiometrica.Pendiente,
+                CreadoPor = autorizacion.Usuario
+            });
+        }
+
+        decision.Resultado = ResultadoDecisionVinculacion.IdentificacionPendienteCreada;
+        decision.MotivoResultado = !identificacionIdentica
+            ? "DNI operativo pendiente guardado; no se creó ningún trabajador ni asignación."
+            : "La identificación operativa pendiente ya existía; no se duplicó.";
+        await GuardarResultadoAsync(decision, cancelacion).ConfigureAwait(false);
+        return Resultado(decision);
     }
 
     private async Task<string> CalcularHuellaEstadoAsync(
@@ -487,6 +697,151 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
             (a.TrabajadorId == trabajadorId || (a.EquipoId == equipoId && a.IdMarcador == pin))
             && (fin == null || a.FechaInicio <= fin)
             && (a.FechaFin == null || a.FechaFin >= inicio), cancelacion).ConfigureAwait(false);
+
+    private async Task<EvaluacionAmpliacionHistorica?> EvaluarAmpliacionHistoricaAsync(
+        long trabajadorId,
+        long equipoId,
+        string pin,
+        DateOnly fechaSolicitada,
+        DateOnly? fechaFinSolicitada,
+        long plantaId,
+        CancellationToken cancelacion)
+    {
+        var exactas = await contexto.AsignacionesMarcador.AsNoTracking()
+            .Where(a => a.TrabajadorId == trabajadorId
+                && a.EquipoId == equipoId
+                && a.IdMarcador == pin)
+            .OrderBy(a => a.FechaInicio)
+            .Select(a => new { a.Id, a.FechaInicio, a.FechaFin })
+            .ToListAsync(cancelacion).ConfigureAwait(false);
+        var existente = exactas.FirstOrDefault(a =>
+            a.FechaInicio <= fechaSolicitada
+            && (a.FechaFin == null || a.FechaFin >= fechaSolicitada));
+        if (existente is not null)
+        {
+            return new(existente.FechaFin ?? fechaFinSolicitada, true, true, false, null);
+        }
+
+        var siguiente = exactas.FirstOrDefault(a => a.FechaInicio > fechaSolicitada);
+        if (siguiente is null)
+        {
+            return null;
+        }
+
+        var finDerivado = siguiente.FechaInicio.AddDays(-1);
+        if (fechaFinSolicitada is { } finExplicito && finExplicito != finDerivado)
+        {
+            return new(finDerivado, false, false, false,
+                $"El tramo debe terminar el {finDerivado:dd/MM/yyyy} para ser consecutivo.");
+        }
+        if (!await TrabajadorVigenteEnPlantaAsync(
+                trabajadorId, plantaId, fechaSolicitada, finDerivado, cancelacion).ConfigureAwait(false))
+        {
+            return new(finDerivado, false, false, false,
+                "La vigencia laboral o de planta no cubre todo el tramo histórico solicitado.");
+        }
+
+        var conflicto = await contexto.AsignacionesMarcador.AsNoTracking().AnyAsync(a =>
+            a.Id != siguiente.Id
+            && (a.TrabajadorId == trabajadorId || (a.EquipoId == equipoId && a.IdMarcador == pin))
+            && a.FechaInicio <= finDerivado
+            && (a.FechaFin == null || a.FechaFin >= fechaSolicitada), cancelacion).ConfigureAwait(false);
+        return conflicto
+            ? new(finDerivado, false, false, true,
+                "Otra asignación del trabajador o del equipo y PIN ocupa parte del tramo histórico.")
+            : new(finDerivado, false, true, false, null);
+    }
+
+    private async Task<int> ContarPmvNoResueltoAsync(
+        long equipoId,
+        string pin,
+        DateOnly inicio,
+        DateOnly? fin,
+        CancellationToken cancelacion)
+    {
+        var desde = inicio.ToDateTime(TimeOnly.MinValue);
+        var hasta = fin?.AddDays(1).ToDateTime(TimeOnly.MinValue);
+        var marcas = await contexto.MarcacionesProvisionales.AsNoTracking()
+            .Where(m => m.EquipoId == equipoId
+                && m.IdMarcador == pin
+                && m.FechaHora >= desde
+                && (hasta == null || m.FechaHora < hasta))
+            .Select(m => m.FechaHora)
+            .ToListAsync(cancelacion).ConfigureAwait(false);
+        if (marcas.Count == 0)
+        {
+            return 0;
+        }
+
+        var ultimoDia = DateOnly.FromDateTime(marcas.Max());
+        var asignaciones = await contexto.AsignacionesMarcador.AsNoTracking()
+            .Where(a => a.EquipoId == equipoId
+                && a.IdMarcador == pin
+                && a.FechaInicio <= ultimoDia
+                && (a.FechaFin == null || a.FechaFin >= inicio))
+            .Select(a => new { a.FechaInicio, a.FechaFin })
+            .ToListAsync(cancelacion).ConfigureAwait(false);
+        return marcas.Count(m =>
+        {
+            var dia = DateOnly.FromDateTime(m);
+            return !asignaciones.Any(a => a.FechaInicio <= dia && (a.FechaFin == null || a.FechaFin >= dia));
+        });
+    }
+
+    private async Task<bool> ExisteIdentificacionPendienteConflictivaAsync(
+        long equipoId,
+        string pin,
+        string documento,
+        DateOnly inicio,
+        DateOnly? fin,
+        CancellationToken cancelacion)
+    {
+        var documentos = await contexto.IdentificacionesOperativasBiometricas.AsNoTracking()
+            .Where(x => x.EquipoId == equipoId
+                && x.Pin == pin
+                && x.Estado == EstadoIdentificacionOperativaBiometrica.Pendiente
+                && (fin == null || x.FechaInicio <= fin)
+                && (x.FechaFin == null || x.FechaFin >= inicio))
+            .Select(x => x.NumeroDocumento)
+            .ToListAsync(cancelacion).ConfigureAwait(false);
+        return documentos.Any(x => !string.Equals(x, documento, StringComparison.Ordinal));
+    }
+
+    private async Task ConciliarIdentificacionesPendientesAsync(
+        DecisionVinculacionBiometrica decision,
+        AsignacionMarcador asignacion,
+        CancellationToken cancelacion)
+    {
+        if (decision.DocumentoOperativo is null)
+        {
+            return;
+        }
+
+        var pendientes = await contexto.IdentificacionesOperativasBiometricas
+            .Where(x => x.EquipoId == decision.EquipoId
+                && x.Pin == decision.Pin
+                && x.NumeroDocumento == decision.DocumentoOperativo
+                && x.Estado == EstadoIdentificacionOperativaBiometrica.Pendiente
+                && (decision.FechaFin == null || x.FechaInicio <= decision.FechaFin)
+                && (x.FechaFin == null || x.FechaFin >= decision.FechaInicio))
+            .ToListAsync(cancelacion).ConfigureAwait(false);
+        foreach (var pendiente in pendientes)
+        {
+            pendiente.Estado = EstadoIdentificacionOperativaBiometrica.Conciliada;
+            pendiente.TrabajadorId = decision.TrabajadorId;
+            pendiente.AsignacionMarcador = asignacion;
+            pendiente.ConciliadaEn = DateTime.Now;
+        }
+    }
+
+    private static string AgregarDiagnostico(string diagnosticos, string nuevo) =>
+        string.IsNullOrEmpty(diagnosticos) ? nuevo : $"{diagnosticos},{nuevo}";
+
+    private static bool EsAmpliacionHistorica(DecisionVinculacionBiometrica decision) =>
+        decision.Diagnosticos.Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .Contains(
+                DiagnosticoConciliacionBiometrica.AmpliacionHistoricaPropuesta.ToString(),
+                StringComparer.Ordinal);
 
     private static bool EvidenciaValida(
         EvidenciaIdentidadVerificada? evidencia,
@@ -576,6 +931,68 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
             .ConfigureAwait(false);
         if (identidad is null
             || !string.Equals(identidad.TipoCodigo, "DNI", StringComparison.Ordinal)
+            || identidad.NumeroDocumento.Length != 8
+            || !identidad.NumeroDocumento.All(char.IsAsciiDigit)
+            || !await TrabajadorVigenteEnPlantaAsync(
+                trabajadorId,
+                decision.Conciliacion.PlantaId,
+                decision.FechaInicio,
+                decision.FechaFin,
+                cancelacion).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        var usuario = new UsuarioZktecoLeido(
+            decision.IndiceRegistro,
+            decision.UidRegistro,
+            decision.Pin,
+            identidad.NumeroDocumento,
+            false,
+            false,
+            EstadoRegistroUsuarioZkteco.LeidoConAdvertencias,
+            EstadoCandidatoIdentidadZkteco.NoVerificado,
+            []);
+        var actual = HuellaOperativa(
+            decision.Conciliacion,
+            decision,
+            usuario,
+            identidad.NumeroDocumento,
+            identidad.TipoDocumentoId);
+        return CryptographicOperations.FixedTimeEquals(
+            Encoding.ASCII.GetBytes(actual),
+            Encoding.ASCII.GetBytes(decision.HuellaEvidencia));
+    }
+
+    private async Task<bool> EvidenciaOperativaAmpliacionCoincideAsync(
+        DecisionVinculacionBiometrica decision,
+        CancellationToken cancelacion)
+    {
+        if (decision.BaseConfirmacion != BaseConfirmacionVinculacion.ReglaOperativaUserU
+            || decision.NaturalezaVigencia != NaturalezaVigenciaVinculacion.Declarada
+            || !string.Equals(
+                decision.CategoriaEvidencia,
+                BaseConfirmacionVinculacion.ReglaOperativaUserU.ToString(),
+                StringComparison.Ordinal)
+            || !decision.ReferenciaEvidencia.StartsWith("USERU:", StringComparison.Ordinal)
+            || decision.TrabajadorId is not { } trabajadorId
+            || decision.Conciliacion is null
+            || decision.Conciliacion.VersionPoliticaIdentidad != VersionPoliticaIdentidad)
+        {
+            return false;
+        }
+
+        var identidad = await contexto.Trabajadores.AsNoTracking()
+            .Where(t => t.Id == trabajadorId)
+            .Join(
+                contexto.TiposDocumento.AsNoTracking(),
+                t => t.TipoDocumentoId,
+                tipo => tipo.Id,
+                (t, tipo) => new { t.TipoDocumentoId, t.NumeroDocumento, TipoCodigo = tipo.Codigo })
+            .SingleOrDefaultAsync(cancelacion).ConfigureAwait(false);
+        if (identidad is null
+            || !string.Equals(identidad.TipoCodigo, "DNI", StringComparison.Ordinal)
+            || !string.Equals(identidad.NumeroDocumento, decision.DocumentoOperativo, StringComparison.Ordinal)
             || identidad.NumeroDocumento.Length != 8
             || !identidad.NumeroDocumento.All(char.IsAsciiDigit)
             || !await TrabajadorVigenteEnPlantaAsync(
@@ -711,16 +1128,23 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
             .Where(t => trabajadores.Contains(t.Id))
             .ToDictionaryAsync(t => t.Id, t => t.NumeroDocumento, cancelacion)
             .ConfigureAwait(false);
-        return new(
-            lote.IdentificadorPublico,
-            lote.Version,
-            lote.ExpiraEn,
-            lote.Decisiones.Select(d => new PropuestaDecisionBiometricaDto(
+        var decisiones = new List<PropuestaDecisionBiometricaDto>(lote.Decisiones.Count);
+        foreach (var d in lote.Decisiones.OrderBy(x => x.IndiceRegistro))
+        {
+            var esPendienteOperativa = d.TrabajadorId is null
+                && d.Diagnosticos.Contains(
+                    DiagnosticoConciliacionBiometrica.MarcacionesProvisionalesSinTrabajadorCoincidentes.ToString(),
+                    StringComparison.Ordinal);
+            var cantidadPmv = esPendienteOperativa
+                ? await ContarPmvNoResueltoAsync(
+                    d.EquipoId, d.Pin, d.FechaInicio, d.FechaFin, cancelacion).ConfigureAwait(false)
+                : 0;
+            decisiones.Add(new PropuestaDecisionBiometricaDto(
                 d.Id,
                 d.IndiceRegistro,
                 d.Pin,
                 d.TrabajadorId,
-                d.TrabajadorId is { } id ? documentos.GetValueOrDefault(id) : null,
+                d.TrabajadorId is { } id ? documentos.GetValueOrDefault(id) : d.DocumentoOperativo,
                 (BaseConfirmacionIdentidadBiometrica)(int)d.BaseConfirmacion,
                 (NaturalezaVigenciaBiometrica)(int)d.NaturalezaVigencia,
                 d.FechaInicio,
@@ -729,7 +1153,19 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
                 d.MotivoResultado,
                 string.IsNullOrWhiteSpace(d.Diagnosticos)
                     ? []
-                    : d.Diagnosticos.Split(',', StringSplitOptions.RemoveEmptyEntries))).ToArray());
+                    : d.Diagnosticos.Split(',', StringSplitOptions.RemoveEmptyEntries),
+                esPendienteOperativa
+                    ? DireccionConciliacionBiometrica.PinHaciaDniPendiente
+                    : DireccionConciliacionBiometrica.DniHaciaPin,
+                cantidadPmv,
+                d.Diagnosticos.Contains("AmpliacionHistorica", StringComparison.Ordinal)
+                    ? TipoOperacionVinculacionBiometrica.AmpliacionHistorica
+                    : esPendienteOperativa
+                        ? TipoOperacionVinculacionBiometrica.IdentificacionOperativaPendiente
+                        : TipoOperacionVinculacionBiometrica.NuevaAsignacion));
+        }
+
+        return new(lote.IdentificadorPublico, lote.Version, lote.ExpiraEn, decisiones);
     }
 
     private static ResultadoDecisionConfirmacionBiometrica Resultado(DecisionVinculacionBiometrica decision) =>
@@ -749,9 +1185,26 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
             $"{usuario.Pin}|{documento}|{decision.TrabajadorId}|{tipoDocumentoId}|" +
             $"{decision.FechaInicio:yyyyMMdd}|{decision.FechaFin:yyyyMMdd}|{lote.VersionPoliticaIdentidad}");
 
+    private static string HuellaOperativaPendiente(
+        ConciliacionBiometrica lote,
+        DecisionVinculacionBiometrica decision,
+        UsuarioZktecoLeido usuario,
+        string documento) =>
+        Hash(
+            $"PENDIENTE|{lote.HuellaRespaldo}|{lote.EquipoId}|{usuario.IndiceRegistro}|{usuario.Uid}|" +
+            $"{usuario.Pin}|{documento}|{decision.FechaInicio:yyyyMMdd}|{decision.FechaFin:yyyyMMdd}|" +
+            $"{lote.VersionPoliticaIdentidad}");
+
     private static bool EsConflicto(EstadoConciliacionBiometrica estado) => estado is
         EstadoConciliacionBiometrica.PinDuplicadoDentroDelEquipo
         or EstadoConciliacionBiometrica.PinAsignadoAOtroTrabajador
         or EstadoConciliacionBiometrica.TrabajadorAsignadoAOtroEquipo
         or EstadoConciliacionBiometrica.ConflictoDeVigencia;
+
+    private sealed record EvaluacionAmpliacionHistorica(
+        DateOnly? FechaFin,
+        bool YaExiste,
+        bool EsValida,
+        bool EsConflicto,
+        string? Motivo);
 }

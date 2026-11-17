@@ -287,6 +287,7 @@ public sealed partial class ProgramacionCuadrillaMvcTests
                     ["Seguridad:AdminClave"] = "WebMvc2026",
                     ["Despliegue:HostingLocal"] = "false",
                     ["Despliegue:AbrirNavegador"] = "false",
+                    ["Operaciones:AplicarMigracionesAlArranque"] = "true",
                     ["Urls"] = "http://127.0.0.1:0",
                     ["Logging:LogLevel:Default"] = "Warning",
                     ["Logging:LogLevel:Microsoft.EntityFrameworkCore"] = "Warning"

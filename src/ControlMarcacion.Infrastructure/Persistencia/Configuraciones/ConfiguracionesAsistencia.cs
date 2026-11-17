@@ -142,6 +142,40 @@ public class ParametroLegalConfiguracion : IEntityTypeConfiguration<ParametroLeg
     }
 }
 
+/// <summary>
+/// Ajuste manual autorizado del descuento de refrigerio por trabajador y fecha. F2.1.2.
+/// </summary>
+/// <remarks>
+/// Tabla independiente de <c>Justificacion</c> a propósito: así no colisiona con su índice
+/// único <c>(trabajador_id, fecha)</c> y puede coexistir con una tardanza perdonada, una
+/// movilidad o un permiso parcial el mismo día.
+/// </remarks>
+public class AjusteRefrigerioConfiguracion : IEntityTypeConfiguration<AjusteRefrigerio>
+{
+    public void Configure(EntityTypeBuilder<AjusteRefrigerio> builder)
+    {
+        builder.ToTable("AjusteRefrigerio");
+        builder.HasKey(a => a.Id);
+
+        builder.Property(a => a.Estado).HasConversion<string>().HasMaxLength(20).IsRequired();
+        builder.Property(a => a.Motivo).HasMaxLength(500).IsRequired();
+        builder.Property(a => a.MotivoResolucion).HasMaxLength(500);
+        builder.Property(a => a.RegistradoPorUsuario).HasMaxLength(60).IsRequired();
+        builder.Property(a => a.ResueltaPorUsuario).HasMaxLength(60);
+        builder.Property(a => a.RutaDocumentoSustento).HasMaxLength(400);
+        builder.Property(a => a.Version).IsConcurrencyToken();
+
+        // Un ajuste activo por trabajador y fecha. Los rechazados/cancelados se conservan
+        // como evidencia pero no bloquean el día, igual que el patrón de Justificacion.
+        builder.HasIndex(a => new { a.TrabajadorId, a.Fecha })
+            .IsUnique()
+            .HasFilter("estado NOT IN ('Rechazado', 'Cancelado')")
+            .HasDatabaseName("UQ_ajuste_refrigerio_trabajador_fecha");
+
+        builder.HasIndex(a => a.PeriodoId);
+    }
+}
+
 /// <summary>Reintegros y descuentos manuales del bloque AO-BF del tareo final.</summary>
 public class ReintegroTareoConfiguracion : IEntityTypeConfiguration<ReintegroTareo>
 {

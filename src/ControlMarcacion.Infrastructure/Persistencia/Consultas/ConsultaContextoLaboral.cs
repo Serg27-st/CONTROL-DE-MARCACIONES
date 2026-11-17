@@ -114,7 +114,7 @@ internal sealed class HistoriaLaboralTrabajador(
         if (plantas.Count > 1)
         {
             return ResultadoResolucionContextoLaboral.Error(
-                $"El periodo laboral {periodo.PeriodoLaboralId} tiene más de una planta " +
+                $"El periodo laboral {periodo.PeriodoLaboralId} tiene más de una unidad " +
                 $"vigente el {fecha:dd/MM/yyyy}.");
         }
 

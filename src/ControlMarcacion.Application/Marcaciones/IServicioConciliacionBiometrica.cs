@@ -29,6 +29,12 @@ public enum BaseConfirmacionIdentidadBiometrica
     EvidenciaDocumental
 }
 
+public enum DireccionConciliacionBiometrica
+{
+    DniHaciaPin,
+    PinHaciaDniPendiente
+}
+
 /// <summary>
 /// Evidencia externa a <c>user.u</c>. El cliente futuro no debe poder autodeclararla:
 /// deberá provenir de un flujo autorizado que todavía no forma parte de esta fase.
@@ -85,7 +91,11 @@ public enum DiagnosticoConciliacionBiometrica
     AsignacionesSuperpuestas,
     FechaEfectivaFutura,
     FechaEfectivaNoAcreditada,
-    FechaEfectivaDeclaradaNoAcreditada
+    FechaEfectivaDeclaradaNoAcreditada,
+    MarcacionesProvisionalesSinTrabajadorCoincidentes,
+    AmpliacionHistoricaPropuesta,
+    AmpliacionHistoricaYaExistente,
+    AmpliacionHistoricaNoConsecutiva
 }
 
 public sealed record ResultadoRegistroConciliacionBiometrica(
@@ -98,7 +108,9 @@ public sealed record ResultadoRegistroConciliacionBiometrica(
     BaseConfirmacionIdentidadBiometrica BaseConfirmacionIdentidad,
     long? TrabajadorId,
     EstadoConciliacionBiometrica Estado,
-    IReadOnlyList<DiagnosticoConciliacionBiometrica> Diagnosticos);
+    IReadOnlyList<DiagnosticoConciliacionBiometrica> Diagnosticos,
+    DireccionConciliacionBiometrica Direccion = DireccionConciliacionBiometrica.DniHaciaPin,
+    int MarcacionesProvisionalesCoincidentes = 0);
 
 public sealed record ResultadoConciliacionBiometrica(
     long EquipoId,

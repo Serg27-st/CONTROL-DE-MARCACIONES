@@ -93,8 +93,18 @@ internal sealed class ServicioReportes(
         // Bono nocturno: es dinero, así que se resuelve aparte de los minutos y día por día,
         // con el RMV/tasa/sueldo vigentes en la fecha de CADA jornada — no en una fecha fija
         // del periodo. Ver CalcularBonoNocturnoPorTrabajadorAsync.
+        //
+        // F2.1.1: elegibilidad restringida a jornada ordinaria nocturna. Un sábado
+        // extraordinario con nocturnidad (ordinarios=0, extras=todo) o un feriado trabajado
+        // no generan bono empresarial, aunque tengan minutos en franja 22:00–06:00: la
+        // nocturnidad ahí ya se paga vía HE/HE100 y el piso empresarial es por jornada
+        // regular. Criterios: (a) existe tramo ordinario del día, (b) hay minutos en franja
+        // nocturna, (c) el día no es no laborable (feriado/descanso semanal trabajados
+        // tienen su propia tasa, no bono empresarial).
         var diasNocturnos = tareos
-            .Where(t => t.MinutosNocturnos > 0)
+            .Where(t => t.MinutosNocturnos > 0
+                        && t.MinutosOrdinarios > 0
+                        && t.TipoDiaNoLaborable == TipoDiaNoLaborable.Ninguno)
             .Select(t => (t.TrabajadorId, t.Fecha, t.MinutosNocturnos))
             .ToList();
 

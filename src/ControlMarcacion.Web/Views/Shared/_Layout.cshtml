@@ -1,9 +1,12 @@
 @{
-    var controlador = ViewContext.RouteData.Values["controller"]?.ToString();
-    string Activo(string nombre) => string.Equals(controlador, nombre, StringComparison.OrdinalIgnoreCase) ? "activo" : "";
+    var controlador = ViewContext.RouteData.Values["controller"]?.ToString() ?? string.Empty;
+    bool Es(params string[] nombres) => nombres.Any(nombre =>
+        string.Equals(controlador, nombre, StringComparison.OrdinalIgnoreCase));
+    string Activo(params string[] nombres) => Es(nombres) ? "activo" : string.Empty;
+    string? Actual(params string[] nombres) => Es(nombres) ? "page" : null;
 
-    // El menú solo refleja la matriz de [Authorize] de los controladores: ocultar un enlace
-    // no es un control de acceso — quien escriba la URL a mano igual recibe 403.
+    // La navegación refleja exactamente la autorización ya aplicada en controladores.
+    // Ocultar enlaces mejora la orientación, pero el control real continúa en [Authorize].
     var esCoordinador = User.IsInRole(RolesSistema.Coordinador);
     var gestionaTareo = esCoordinador || User.IsInRole(RolesSistema.Administrador);
     var veSolicitudes = gestionaTareo || User.IsInRole(RolesSistema.TrabajadorSocial);
@@ -20,89 +23,175 @@
     <link rel="stylesheet" href="~/css/searchable-select.css" asp-append-version="true" />
 </head>
 <body>
-    @*
-        Dos niveles, no una sola fila que se parte sola. Arriba, quién eres y dónde estás
-        (marca y sesión, en extremos opuestos); abajo, a dónde puedes ir. Antes era un solo
-        contenedor flex con wrap y doce enlaces: la marca se quedaba sola en un renglón, el
-        menú caía al siguiente y el botón de cerrar sesión a un tercero, con el subrayado
-        del apartado activo flotando a media altura en vez de apoyarse en el borde inferior.
-    *@
-    <header class="encabezado">
-        <div class="encabezado-superior">
-            <div class="marca">GCA · Control de Marcación</div>
+    <a class="saltar-contenido" href="#contenido-principal">Saltar al contenido</a>
 
-            @if (User.Identity?.IsAuthenticated == true)
-            {
-                <form method="post" asp-controller="Cuenta" asp-action="Salir" class="sesion">
-                    @Html.AntiForgeryToken()
-                    <span class="sesion-usuario">@User.Identity.Name</span>
-                    <button type="submit" class="boton boton-secundario boton-cabecera">
-                        Cerrar sesión
-                    </button>
-                </form>
-            }
+    <header class="barra-aplicacion">
+        <div class="barra-identidad">
+            <button class="boton-menu" type="button" aria-controls="navegacion-principal"
+                    aria-expanded="false" data-menu-abrir>
+                <span aria-hidden="true">☰</span>
+                <span class="solo-lectores">Abrir navegación</span>
+            </button>
+            <a class="marca-aplicacion" asp-controller="Inicio" asp-action="Index">
+                <span class="marca-sigla" aria-hidden="true">GCA</span>
+                <span>
+                    <strong>Control de Marcación</strong>
+                    <small>Preparación de tareo</small>
+                </span>
+            </a>
         </div>
 
-        <nav class="encabezado-nav" aria-label="Secciones">
-            <a class="@Activo("Inicio")" asp-controller="Inicio" asp-action="Index">Inicio</a>
-            @if (gestionaTareo)
-            {
-                <a class="@Activo("Trabajadores")" asp-controller="Trabajadores" asp-action="Index">Personal</a>
-                <a class="@Activo("Marcaciones")" asp-controller="Marcaciones" asp-action="Index">Marcaciones</a>
-                <a class="@Activo("MarcacionesProvisionales")" asp-controller="MarcacionesProvisionales" asp-action="Index">Marcaciones Prov.</a>
-            }
-            @if (veSolicitudes)
-            {
-                <a class="@Activo("Solicitudes")" asp-controller="Solicitudes" asp-action="Index">Solicitudes</a>
-            }
-            @if (gestionaTareo)
-            {
-                <a class="@Activo("Incidencias")" asp-controller="Incidencias" asp-action="Index">Incidencias</a>
-                <a class="@Activo("Justificaciones")" asp-controller="Justificaciones" asp-action="Index">Justificaciones</a>
-                <a class="@Activo("DescansosSustitutorios")" asp-controller="DescansosSustitutorios" asp-action="Index">Descansos sust.</a>
-                <a class="@Activo("Asistencia")" asp-controller="Asistencia" asp-action="Index">Tareo</a>
-                <a class="@Activo("ProgramacionLaboral")" asp-controller="ProgramacionLaboral" asp-action="Index">Programación laboral</a>
-                <a class="@Activo("ProgramacionMasiva")" asp-controller="ProgramacionMasiva" asp-action="Index">Prog. masiva turnos</a>
-                <a class="@Activo("Reintegros")" asp-controller="Reintegros" asp-action="Index">Reintegros</a>
-            }
-            @if (veReportes)
-            {
-                <a class="@Activo("Reportes")" asp-controller="Reportes" asp-action="Index">Reportes</a>
-            }
-            @if (gestionaTareo)
-            {
-                <a class="@Activo("Catalogos")" asp-controller="Catalogos" asp-action="Index">Catálogos</a>
-            }
-            @if (esCoordinador)
-            {
-                <a class="@Activo("Feriados")" asp-controller="Feriados" asp-action="Index">Feriados</a>
-                <a class="@Activo("Usuarios")" asp-controller="Usuarios" asp-action="Index">Usuarios</a>
-                <a class="@Activo("Auditoria")" asp-controller="Auditoria" asp-action="Index">Auditoría</a>
-            }
-        </nav>
+        @if (User.Identity?.IsAuthenticated == true)
+        {
+            <form method="post" asp-controller="Cuenta" asp-action="Salir" class="sesion">
+                @Html.AntiForgeryToken()
+                <span class="sesion-identidad">
+                    <span class="sesion-rotulo">Sesión activa</span>
+                    <strong class="sesion-usuario">@User.Identity.Name</strong>
+                </span>
+                <button type="submit" class="boton boton-secundario boton-cabecera">Cerrar sesión</button>
+            </form>
+        }
     </header>
 
-    <main class="contenido">
-        @if (TempData["Mensaje"] is string mensaje)
-        {
-            <div class="aviso aviso-exito" role="status">@mensaje</div>
-        }
+    <div class="estructura-aplicacion">
+        <aside class="navegacion-lateral" id="navegacion-principal" aria-label="Navegación principal">
+            <nav class="menu-procesos">
+                <a class="menu-enlace menu-inicio @Activo("Inicio")" aria-current="@Actual("Inicio")"
+                   asp-controller="Inicio" asp-action="Index">
+                    <span class="menu-marca" aria-hidden="true">IN</span>
+                    <span>Inicio</span>
+                </a>
 
-        @if (TempData["Error"] is string errorGlobal)
-        {
-            <div class="aviso aviso-error" role="alert">@errorGlobal</div>
-        }
+                @if (gestionaTareo)
+                {
+                    <section class="menu-grupo" aria-labelledby="menu-personal">
+                        <h2 id="menu-personal">Personal y dispositivos</h2>
+                        <a class="menu-enlace @Activo("Trabajadores")" aria-current="@Actual("Trabajadores")"
+                           asp-controller="Trabajadores" asp-action="Index">Personal</a>
+                        @if (esCoordinador)
+                        {
+                            <a class="menu-enlace @Activo("VinculacionesBiometricas")" aria-current="@Actual("VinculacionesBiometricas")"
+                               asp-controller="VinculacionesBiometricas" asp-action="Index">Vinculación biométrica</a>
+                        }
+                        <a class="menu-enlace @Activo("Equipos")" aria-current="@Actual("Equipos")"
+                           asp-controller="Equipos" asp-action="Index">Equipos marcadores</a>
+                        <a class="menu-enlace @Activo("Marcadores")" aria-current="@Actual("Marcadores")"
+                           asp-controller="Marcadores" asp-action="Index">Códigos de marcador</a>
+                    </section>
 
-        @RenderBody()
-    </main>
+                    <section class="menu-grupo" aria-labelledby="menu-planificacion">
+                        <h2 id="menu-planificacion">Planificación</h2>
+                        <a class="menu-enlace @Activo("Turnos")" aria-current="@Actual("Turnos")"
+                           asp-controller="Turnos" asp-action="Index">Turnos</a>
+                        <a class="menu-enlace @Activo("Cuadrillas")" aria-current="@Actual("Cuadrillas")"
+                           asp-controller="Cuadrillas" asp-action="Index">Cuadrillas</a>
+                        <a class="menu-enlace @Activo("ProgramacionLaboral")" aria-current="@Actual("ProgramacionLaboral")"
+                           asp-controller="ProgramacionLaboral" asp-action="Index">Importar programación</a>
+                        <a class="menu-enlace @Activo("ProgramacionMasiva")" aria-current="@Actual("ProgramacionMasiva")"
+                           asp-controller="ProgramacionMasiva" asp-action="Index">Programación masiva</a>
+                        @if (esCoordinador)
+                        {
+                            <a class="menu-enlace @Activo("Feriados")" aria-current="@Actual("Feriados")"
+                               asp-controller="Feriados" asp-action="Index">Feriados</a>
+                        }
+                    </section>
+                }
 
+                @if (gestionaTareo || veSolicitudes)
+                {
+                    <section class="menu-grupo" aria-labelledby="menu-control">
+                        <h2 id="menu-control">Control de asistencia</h2>
+                        @if (gestionaTareo)
+                        {
+                            <a class="menu-enlace @Activo("Marcaciones")" aria-current="@Actual("Marcaciones")"
+                               asp-controller="Marcaciones" asp-action="Index">Marcaciones oficiales</a>
+                            <a class="menu-enlace @Activo("Incidencias")" aria-current="@Actual("Incidencias")"
+                               asp-controller="Incidencias" asp-action="Index">Incidencias</a>
+                            <a class="menu-enlace @Activo("Justificaciones")" aria-current="@Actual("Justificaciones")"
+                               asp-controller="Justificaciones" asp-action="Index">Justificaciones</a>
+                            <a class="menu-enlace @Activo("DescansosSustitutorios")" aria-current="@Actual("DescansosSustitutorios")"
+                               asp-controller="DescansosSustitutorios" asp-action="Index">Descansos sustitutorios</a>
+                        }
+                        @if (veSolicitudes)
+                        {
+                            <a class="menu-enlace @Activo("Solicitudes")" aria-current="@Actual("Solicitudes")"
+                               asp-controller="Solicitudes" asp-action="Index">Solicitudes</a>
+                        }
+                    </section>
+                }
+
+                @if (gestionaTareo)
+                {
+                    <section class="menu-grupo" aria-labelledby="menu-tareo">
+                        <h2 id="menu-tareo">Tareo y Planillas</h2>
+                        <a class="menu-enlace @Activo("PreparacionTareo")" aria-current="@Actual("PreparacionTareo")"
+                           asp-controller="PreparacionTareo" asp-action="Index">Preparación para tareo</a>
+                        <a class="menu-enlace @Activo("Asistencia")" aria-current="@Actual("Asistencia")"
+                           asp-controller="Asistencia" asp-action="Index">Tareo diario</a>
+                        <a class="menu-enlace @Activo("Periodos")" aria-current="@Actual("Periodos")"
+                           asp-controller="Periodos" asp-action="Index">Periodos</a>
+                        <a class="menu-enlace @Activo("Reintegros")" aria-current="@Actual("Reintegros")"
+                           asp-controller="Reintegros" asp-action="Index">Reintegros y descuentos</a>
+                    </section>
+                }
+
+                @if (veReportes)
+                {
+                    <section class="menu-grupo" aria-labelledby="menu-reportes">
+                        <h2 id="menu-reportes">Reportes</h2>
+                        <a class="menu-enlace @Activo("Reportes")" aria-current="@Actual("Reportes")"
+                           asp-controller="Reportes" asp-action="Index">Reportes y exportaciones</a>
+                    </section>
+                }
+
+                @if (gestionaTareo)
+                {
+                    <section class="menu-grupo" aria-labelledby="menu-administracion">
+                        <h2 id="menu-administracion">Administración</h2>
+                        <a class="menu-enlace @Activo("Catalogos", "TiposAusencia")"
+                           aria-current="@Actual("Catalogos", "TiposAusencia")"
+                           asp-controller="Catalogos" asp-action="Index">Catálogos</a>
+                        @if (esCoordinador)
+                        {
+                            <a class="menu-enlace @Activo("Usuarios")" aria-current="@Actual("Usuarios")"
+                               asp-controller="Usuarios" asp-action="Index">Usuarios</a>
+                            <a class="menu-enlace @Activo("Auditoria")" aria-current="@Actual("Auditoria")"
+                               asp-controller="Auditoria" asp-action="Index">Auditoría</a>
+                        }
+                    </section>
+
+                    <section class="menu-grupo menu-grupo-pmv" aria-labelledby="menu-pmv">
+                        <h2 id="menu-pmv">Entorno provisional</h2>
+                        <p>Consulta independiente. No interviene en el cálculo oficial.</p>
+                        <a class="menu-enlace @Activo("MarcacionesProvisionales")"
+                           aria-current="@Actual("MarcacionesProvisionales")"
+                           asp-controller="MarcacionesProvisionales" asp-action="Index">Marcaciones PMV</a>
+                    </section>
+                }
+            </nav>
+        </aside>
+
+        <button class="fondo-menu" type="button" tabindex="-1" aria-hidden="true" data-menu-cerrar></button>
+
+        <main class="contenido" id="contenido-principal" tabindex="-1">
+            @if (TempData["Mensaje"] is string mensaje)
+            {
+                <div class="aviso aviso-exito" role="status">@mensaje</div>
+            }
+
+            @if (TempData["Error"] is string errorGlobal)
+            {
+                <div class="aviso aviso-error" role="alert">@errorGlobal</div>
+            }
+
+            @RenderBody()
+        </main>
+    </div>
+
+    <script src="~/js/navegacion-lateral.js" asp-append-version="true"></script>
     <script src="~/js/searchable-select.js" asp-append-version="true"></script>
-    @* El init de los selects se movió a searchable-select-init.js: sin scripts en línea, la
-       CSP puede declarar `script-src 'self'` sin `'unsafe-inline'`. Va antes de las secciones
-       de cada vista porque aquellas solo escuchan "change" sobre los <select> reales y no
-       dependen del orden. *@
     <script src="~/js/searchable-select-init.js" asp-append-version="true"></script>
-
     @await RenderSectionAsync("Scripts", required: false)
 </body>
 </html>

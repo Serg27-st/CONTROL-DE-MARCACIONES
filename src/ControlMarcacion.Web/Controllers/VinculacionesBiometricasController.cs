@@ -117,7 +117,10 @@ public sealed class VinculacionesBiometricasController(
                     d.Resultado,
                     d.Motivo,
                     d.Diagnosticos,
-                    d.Resultado == "Pendiente")).ToArray()
+                    d.Resultado == "Pendiente",
+                    d.Direccion.ToString(),
+                    d.MarcacionesProvisionalesCoincidentes,
+                    d.Operacion.ToString())).ToArray()
             });
         }
         catch (ReglaNegocioException excepcion)

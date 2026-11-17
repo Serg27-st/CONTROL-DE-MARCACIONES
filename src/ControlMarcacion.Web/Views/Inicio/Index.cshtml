@@ -29,6 +29,11 @@
     }
 </div>
 
+@if (Model.GestionaTareo || Model.VeSolicitudes || Model.VeReportes)
+{
+    <partial name="_GuiaPreparacionTareo" model="Model" />
+}
+
 @if (!Model.VePanel)
 {
     @* Un rol sin tarjetas no recibe un panel vacío, sino la guía de siempre. *@
@@ -39,7 +44,7 @@
             cliente <strong>Intradevco</strong>.
         </p>
         <p class="nota-pie">
-            Use el menú superior para ir a su trabajo. Si no ve ninguna opción, pida a su
+            Use la navegación principal para ir a su trabajo. Si no ve ninguna opción, pida a su
             coordinador que revise el rol de su cuenta.
         </p>
     </div>

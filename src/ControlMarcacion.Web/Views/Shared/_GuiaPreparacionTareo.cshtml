@@ -1,0 +1,221 @@
+@model PanelInicioVm
+@{
+    var panel = Model.Panel;
+    var esCoordinador = User.IsInRole(RolesSistema.Coordinador);
+    var gestionaTareo = Model.GestionaTareo;
+    var veSolicitudes = Model.VeSolicitudes;
+    var veReportes = Model.VeReportes;
+}
+
+<section class="guia-tareo" aria-labelledby="guia-tareo-titulo">
+    <div class="guia-tareo-cabecera">
+        <div>
+            <h2 id="guia-tareo-titulo">Guía para preparar el tareo</h2>
+            <p>Utiliza las etapas según el trabajo que necesites realizar. Cada acceso abre el módulo responsable; la guía no ejecuta cálculos ni reemplaza sus validaciones.</p>
+        </div>
+        @if (panel.Periodo is { } periodo)
+        {
+            <span class="etiqueta @(periodo.EstaAbierto ? "etiqueta-puntual" : "etiqueta-incompleto")">Periodo @periodo.Codigo · @(periodo.EstaAbierto ? "Abierto" : "Cerrado")</span>
+        }
+    </div>
+
+    <div class="guia-etapas">
+        <details class="guia-etapa">
+            <summary>
+                <span class="guia-etapa-numero">1</span><span class="guia-etapa-icono" aria-hidden="true">◆</span>
+                <span class="guia-etapa-resumen"><strong>Información base</strong><small>Revisa el personal, los catálogos y las configuraciones necesarias para procesar las marcaciones.</small></span>
+            </summary>
+            <div class="guia-etapa-contenido">
+                @if (gestionaTareo)
+                {
+                    <div class="guia-grupos">
+                        <section class="guia-grupo" aria-labelledby="guia-personal">
+                            <h3 id="guia-personal">Personal</h3>
+                            <nav class="guia-enlaces" aria-label="Herramientas de personal">
+                                <a asp-controller="Trabajadores" asp-action="Index">Trabajadores</a>
+                                <a asp-controller="Trabajadores" asp-action="Index">Historial laboral</a>
+                                <a asp-controller="Trabajadores" asp-action="CargaMasiva">Carga masiva</a>
+                            </nav>
+                        </section>
+                        <section class="guia-grupo" aria-labelledby="guia-organizacion">
+                            <h3 id="guia-organizacion">Organización</h3>
+                            <nav class="guia-enlaces" aria-label="Catálogos de organización">
+                                <a asp-controller="Catalogos" asp-action="Index">Catálogos organizativos</a>
+                                <a asp-controller="TiposAusencia" asp-action="Index">Tipos de ausencia</a>
+                            </nav>
+                        </section>
+                        <section class="guia-grupo" aria-labelledby="guia-dispositivos">
+                            <h3 id="guia-dispositivos">Dispositivos</h3>
+                            <nav class="guia-enlaces" aria-label="Herramientas de dispositivos">
+                                <a asp-controller="Equipos" asp-action="Index">Equipos</a>
+                                <a asp-controller="Marcadores" asp-action="Index">Marcadores</a>
+                                @if (esCoordinador)
+                                {
+                                    <a asp-controller="VinculacionesBiometricas" asp-action="Index">Vinculación biométrica</a>
+                                }
+                            </nav>
+                        </section>
+                        <section class="guia-grupo" aria-labelledby="guia-configuracion-laboral">
+                            <h3 id="guia-configuracion-laboral">Configuración laboral</h3>
+                            <nav class="guia-enlaces" aria-label="Configuración laboral">
+                                <a asp-controller="Turnos" asp-action="Index">Turnos</a>
+                                @if (esCoordinador)
+                                {
+                                    <a asp-controller="Feriados" asp-action="Index">Feriados</a>
+                                }
+                            </nav>
+                        </section>
+                    </div>
+                    <p class="guia-nota">La información base se mantiene en el tiempo; no es necesario volver a registrar todo el personal en cada período.</p>
+                }
+                else
+                {
+                    <p class="guia-sin-accesos">Este perfil no administra la información base.</p>
+                }
+            </div>
+        </details>
+
+        <details class="guia-etapa">
+            <summary>
+                <span class="guia-etapa-numero">2</span><span class="guia-etapa-icono" aria-hidden="true">▦</span>
+                <span class="guia-etapa-resumen"><strong>Programación y marcaciones</strong><small>Completa los horarios y carga los registros biométricos en el orden disponible.</small></span>
+                @if (panel.Marcaciones is { } marcaciones)
+                {
+                    <span class="guia-estado @(!marcaciones.HayHuecos ? "correcto" : "")">@(marcaciones.HayHuecos ? $"{marcaciones.DiasPorRevisar} día(s) por revisar" : "Cobertura al día")</span>
+                }
+            </summary>
+            <div class="guia-etapa-contenido">
+                <div class="guia-grupos guia-grupos-dos">
+                    @if (gestionaTareo)
+                    {
+                        <section class="guia-grupo" aria-labelledby="guia-programacion">
+                            <h3 id="guia-programacion">A. Programación</h3>
+                            <nav class="guia-enlaces" aria-label="Herramientas de programación">
+                                <a asp-controller="ProgramacionLaboral" asp-action="Index">Programación laboral</a>
+                                <a asp-controller="ProgramacionMasiva" asp-action="Index">Programación masiva</a>
+                                <a asp-controller="Cuadrillas" asp-action="Index">Cuadrillas y rotaciones</a>
+                                <a asp-controller="Solicitudes" asp-action="CambiosTurno">Solicitudes de cambio de turno</a>
+                            </nav>
+                            <p>Los trabajadores pueden registrarse sin turno y completar sus asignaciones posteriormente.</p>
+                        </section>
+                        <section class="guia-grupo" aria-labelledby="guia-registros-asistencia">
+                            <h3 id="guia-registros-asistencia">B. Registros de asistencia</h3>
+                            <nav class="guia-enlaces" aria-label="Herramientas de marcaciones">
+                                <a asp-controller="Marcaciones" asp-action="Index">Marcaciones oficiales</a>
+                                <a asp-controller="MarcacionesProvisionales" asp-action="Index">Marcaciones Provisionales (PMV)</a>
+                            </nav>
+                            <p class="guia-nota-pmv"><strong>PMV es opcional e independiente.</strong> No alimenta el cálculo oficial del tareo.</p>
+                        </section>
+                    }
+                    else if (veSolicitudes)
+                    {
+                        <section class="guia-grupo" aria-labelledby="guia-registros-social">
+                            <h3 id="guia-registros-social">Herramientas disponibles</h3>
+                            <nav class="guia-enlaces" aria-label="Herramientas disponibles"><a asp-controller="Solicitudes" asp-action="Index">Solicitudes y permisos</a></nav>
+                        </section>
+                    }
+                    else
+                    {
+                        <p class="guia-sin-accesos">Este perfil no administra programación ni marcaciones.</p>
+                    }
+                </div>
+                <p class="guia-nota">Programación y marcaciones son herramientas complementarias; la guía no impone un orden obligatorio entre ellas.</p>
+            </div>
+        </details>
+
+        <details class="guia-etapa">
+            <summary>
+                <span class="guia-etapa-numero">3</span><span class="guia-etapa-icono" aria-hidden="true">✓</span>
+                <span class="guia-etapa-resumen"><strong>Cálculo y regularización</strong><small>Calcula el tareo, revisa los resultados y atiende las observaciones correspondientes.</small></span>
+                @if (panel.Tareo is { } estadoTareo)
+                {
+                    <span class="guia-estados">
+                        <span class="guia-estado @(estadoTareo.PendientesDeValidar == 0 ? "correcto" : "")">@(estadoTareo.PendientesDeValidar == 0 ? "Sin incidencias pendientes" : $"{estadoTareo.PendientesDeValidar} incidencia(s) pendiente(s)")</span>
+                        <span class="guia-estado @(estadoTareo.Calculo.EstaAlDia ? "correcto" : "")">@(estadoTareo.Calculo.EstaAlDia ? "Tareo al día" : "Requiere revisión o cálculo")</span>
+                    </span>
+                }
+            </summary>
+            <div class="guia-etapa-contenido">
+                <div class="guia-grupos guia-grupos-dos">
+                    @if (gestionaTareo)
+                    {
+                        <section class="guia-grupo" aria-labelledby="guia-calculo">
+                            <h3 id="guia-calculo">A. Cálculo</h3>
+                            <nav class="guia-enlaces" aria-label="Herramientas de cálculo">
+                                <a asp-controller="PreparacionTareo" asp-action="Index">Preparación del Tareo</a>
+                                <a asp-controller="Asistencia" asp-action="Index" asp-route-periodoId="@panel.Periodo?.Id">Cálculo y revisión de asistencia</a>
+                            </nav>
+                        </section>
+                        <section class="guia-grupo" aria-labelledby="guia-regularizaciones">
+                            <h3 id="guia-regularizaciones">B. Regularizaciones</h3>
+                            <nav class="guia-enlaces" aria-label="Herramientas de regularización">
+                                <a asp-controller="Incidencias" asp-action="Index" asp-route-periodoId="@panel.Periodo?.Id">Incidencias</a>
+                                <a asp-controller="Justificaciones" asp-action="Index">Justificaciones</a>
+                                <a asp-controller="Solicitudes" asp-action="Index">Solicitudes y permisos</a>
+                                <a asp-controller="DescansosSustitutorios" asp-action="Index">Descansos sustitutorios</a>
+                            </nav>
+                        </section>
+                    }
+                    else if (veSolicitudes)
+                    {
+                        <section class="guia-grupo" aria-labelledby="guia-solicitudes-social">
+                            <h3 id="guia-solicitudes-social">Regularizaciones disponibles</h3>
+                            <nav class="guia-enlaces" aria-label="Regularizaciones disponibles"><a asp-controller="Solicitudes" asp-action="Index">Solicitudes y permisos</a></nav>
+                        </section>
+                    }
+                    else
+                    {
+                        <p class="guia-sin-accesos">Este perfil no ejecuta cálculos ni regularizaciones.</p>
+                    }
+                </div>
+                <p class="guia-nota">Después de realizar correcciones que afecten el resultado, revisa nuevamente el cálculo cuando corresponda.</p>
+            </div>
+        </details>
+
+        <details class="guia-etapa">
+            <summary>
+                <span class="guia-etapa-numero">4</span><span class="guia-etapa-icono" aria-hidden="true">⇩</span>
+                <span class="guia-etapa-resumen"><strong>Revisión para Planillas</strong><small>Verifica los resultados acumulados y prepara los reportes finales.</small></span>
+            </summary>
+            <div class="guia-etapa-contenido">
+                <div class="guia-grupos guia-grupos-dos">
+                    @if (veReportes || gestionaTareo)
+                    {
+                        <section class="guia-grupo" aria-labelledby="guia-revision-planillas">
+                            <h3 id="guia-revision-planillas">A. Revisión</h3>
+                            <nav class="guia-enlaces" aria-label="Herramientas de revisión para planillas">
+                                @if (veReportes)
+                                {
+                                    <a asp-controller="Reportes" asp-action="Index">Resumen del período</a>
+                                    <a asp-controller="Reportes" asp-action="Index">Reportes de excepciones</a>
+                                }
+                                @if (gestionaTareo)
+                                {
+                                    <a asp-controller="Reintegros" asp-action="Index">Reintegros y descuentos</a>
+                                }
+                            </nav>
+                        </section>
+                        <section class="guia-grupo" aria-labelledby="guia-entrega-planillas">
+                            <h3 id="guia-entrega-planillas">B. Entrega</h3>
+                            <nav class="guia-enlaces" aria-label="Herramientas de entrega a planillas">
+                                @if (veReportes)
+                                {
+                                    <a asp-controller="Reportes" asp-action="Index">Tareo final</a>
+                                }
+                                @if (gestionaTareo)
+                                {
+                                    <a asp-controller="Periodos" asp-action="Index">Períodos y cierre</a>
+                                }
+                            </nav>
+                        </section>
+                    }
+                    else
+                    {
+                        <p class="guia-sin-accesos">Este perfil no prepara reportes para Planillas.</p>
+                    }
+                </div>
+                <p class="guia-nota">El cálculo disponible no implica aprobación automática ni crea un proceso nuevo de cierre.</p>
+            </div>
+        </details>
+    </div>
+</section>

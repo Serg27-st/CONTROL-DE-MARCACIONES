@@ -290,6 +290,7 @@ public sealed partial class FirstRunTests
                     ["Seguridad:AdminClave"] = string.Empty,
                     ["Despliegue:HostingLocal"] = "false",
                     ["Despliegue:AbrirNavegador"] = "false",
+                    ["Operaciones:AplicarMigracionesAlArranque"] = "true",
                     ["Urls"] = "http://127.0.0.1:0",
                     ["Logging:LogLevel:Default"] = "Critical"
                 });

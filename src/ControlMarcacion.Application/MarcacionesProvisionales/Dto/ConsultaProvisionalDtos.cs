@@ -19,7 +19,8 @@ public sealed record JornadaProvisionalDto(
     string? CentroCosto,
     string? Observacion,
     int CantidadMarcaciones,
-    IReadOnlyList<TimeOnly> MarcacionesDelDia);
+    IReadOnlyList<TimeOnly> MarcacionesDelDia,
+    string? DocumentoOperativoPendiente = null);
 
 public sealed record ResultadoConsultaProvisional(
     IReadOnlyList<JornadaProvisionalDto> Jornadas,

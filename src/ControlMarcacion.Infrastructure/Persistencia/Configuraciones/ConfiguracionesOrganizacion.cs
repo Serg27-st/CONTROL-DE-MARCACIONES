@@ -52,6 +52,8 @@ public class PlantaConfiguracion : IEntityTypeConfiguration<Planta>
         builder.ToTable("Planta");
         builder.HasKey(p => p.Id);
 
+        // Los tres dígitos oficiales de Intradevco (010, 013, 025, 027); el tipo es TEXT,
+        // nunca entero: "010" y "10" no son el mismo código en el padrón.
         builder.Property(p => p.Codigo).HasMaxLength(20).IsRequired();
         builder.Property(p => p.Nombre).HasMaxLength(120).IsRequired();
 

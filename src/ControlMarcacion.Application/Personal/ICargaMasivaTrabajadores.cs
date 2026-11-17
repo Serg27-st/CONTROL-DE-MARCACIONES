@@ -27,6 +27,7 @@ public interface ICargaMasivaTrabajadores
         string usuario,
         bool actualizarExistentes = false,
         bool registrarMarcadores = true,
+        CorreccionesCargaMasiva? correcciones = null,
         CancellationToken cancelacion = default);
 
     /// <summary>
@@ -40,6 +41,7 @@ public interface ICargaMasivaTrabajadores
         string huellaPuestosEsperada,
         bool actualizarExistentes = false,
         bool registrarMarcadores = true,
+        CorreccionesCargaMasiva? correcciones = null,
         CancellationToken cancelacion = default);
 
     /// <summary>
@@ -76,4 +78,19 @@ public interface ICargaMasivaTrabajadores
     /// manual aparte que se desactualiza.
     /// </summary>
     byte[] GenerarPlantillaCsv();
+
+    /// <summary>
+    /// Unidades activas con su código, nombre y la empresa a la que pertenecen, para los
+    /// selectores del aviso de error. No incluye las de baja: corregir contra una unidad
+    /// inactiva daría una fila que falla al confirmar.
+    /// </summary>
+    Task<IReadOnlyList<OpcionCatalogoCargaMasiva>> ListarUnidadesAsync(
+        CancellationToken cancelacion = default);
+
+    /// <summary>
+    /// Equipos activos con su código, nombre y la unidad a la que pertenecen, para los
+    /// selectores del aviso de error. La vista los filtra por unidad del lado del cliente.
+    /// </summary>
+    Task<IReadOnlyList<OpcionCatalogoCargaMasiva>> ListarEquiposAsync(
+        CancellationToken cancelacion = default);
 }

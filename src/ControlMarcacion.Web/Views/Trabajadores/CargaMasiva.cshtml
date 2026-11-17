@@ -132,30 +132,124 @@
 
         @if (resultado.Conciliacion.Unidades.Count > 0 || resultado.Conciliacion.Equipos.Count > 0)
         {
-            <div class="tabla-contenedor">
-                <table class="tabla">
-                    <thead>
-                        <tr><th>Tipo</th><th>Código / referencia</th><th>Nombre</th><th>Contexto</th><th>Estado</th><th>Filas</th></tr>
-                    </thead>
-                    <tbody>
-                        @foreach (var unidad in resultado.Conciliacion.Unidades)
-                        {
-                            <tr><td>Unidad</td><td>@unidad.Clave</td><td>@unidad.Nombre</td><td>@unidad.Contexto</td><td>@unidad.Estado</td><td>@unidad.FilasAfectadas</td></tr>
-                        }
-                        @foreach (var equipo in resultado.Conciliacion.Equipos)
-                        {
-                            <tr><td>Equipo</td><td>@equipo.Clave</td><td>@equipo.Nombre</td><td>@equipo.Contexto</td><td>@equipo.Estado</td><td>@equipo.FilasAfectadas</td></tr>
-                        }
-                    </tbody>
-                </table>
-            </div>
+            var bloqueosUnidad = resultado.Conciliacion.Unidades
+                .Where(u => u.Estado == EstadoConciliacionCargaMasiva.Ambiguo
+                    || u.Estado == EstadoConciliacionCargaMasiva.Invalido
+                    || u.Estado == EstadoConciliacionCargaMasiva.PendienteDatos)
+                .ToArray();
+            var bloqueosEquipo = resultado.Conciliacion.Equipos
+                .Where(e => e.Estado == EstadoConciliacionCargaMasiva.Ambiguo
+                    || e.Estado == EstadoConciliacionCargaMasiva.Invalido
+                    || e.Estado == EstadoConciliacionCargaMasiva.PendienteDatos)
+                .ToArray();
+            var puedeReanalizar = (bloqueosUnidad.Length > 0 || bloqueosEquipo.Length > 0)
+                && !string.IsNullOrWhiteSpace(Model.TokenConfirmacion);
+
+            <form method="post" asp-action="ReanalizarCargaMasiva">
+                @Html.AntiForgeryToken()
+                <input type="hidden" name="token" value="@Model.TokenConfirmacion" />
+
+                <div class="tabla-contenedor">
+                    <table class="tabla">
+                        <thead>
+                            <tr><th>Tipo</th><th>Código / referencia</th><th>Nombre</th><th>Contexto</th><th>Estado</th><th>Filas</th><th>Elegir del catálogo</th></tr>
+                        </thead>
+                        <tbody>
+                            @for (var i = 0; i < resultado.Conciliacion.Unidades.Count; i++)
+                            {
+                                var unidad = resultado.Conciliacion.Unidades[i];
+                                var editable = unidad.Estado == EstadoConciliacionCargaMasiva.Ambiguo
+                                    || unidad.Estado == EstadoConciliacionCargaMasiva.Invalido
+                                    || unidad.Estado == EstadoConciliacionCargaMasiva.PendienteDatos;
+                                var opcionesUnidad = editable
+                                    ? Model.UnidadesCatalogo.Where(u =>
+                                        string.IsNullOrWhiteSpace(unidad.Contexto)
+                                        || string.Equals(u.Padre, unidad.Contexto, StringComparison.OrdinalIgnoreCase))
+                                    : Enumerable.Empty<OpcionCatalogoCargaMasiva>();
+                                <tr>
+                                    <td>Unidad</td><td>@unidad.Clave</td><td>@unidad.Nombre</td>
+                                    <td>@unidad.Contexto</td><td>@unidad.Estado</td><td>@unidad.FilasAfectadas</td>
+                                    <td>
+                                        @if (editable)
+                                        {
+                                            <input type="hidden" name="unidadContexto" value="@unidad.Contexto" />
+                                            <input type="hidden" name="unidadClave" value="@unidad.Clave" />
+                                            <select name="unidadIdElegido" class="select-correccion">
+                                                <option value="0">— No corregir —</option>
+                                                @foreach (var op in opcionesUnidad)
+                                                {
+                                                    <option value="@op.Id">@op.Codigo — @op.Nombre</option>
+                                                }
+                                            </select>
+                                        }
+                                        else
+                                        {
+                                            <span class="texto-suave">—</span>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                            @for (var i = 0; i < resultado.Conciliacion.Equipos.Count; i++)
+                            {
+                                var equipo = resultado.Conciliacion.Equipos[i];
+                                var editable = equipo.Estado == EstadoConciliacionCargaMasiva.Ambiguo
+                                    || equipo.Estado == EstadoConciliacionCargaMasiva.Invalido
+                                    || equipo.Estado == EstadoConciliacionCargaMasiva.PendienteDatos;
+                                var opcionesEquipo = editable
+                                    ? Model.EquiposCatalogo.Where(e =>
+                                        string.IsNullOrWhiteSpace(equipo.Contexto)
+                                        || string.Equals(e.Padre, equipo.Contexto, StringComparison.OrdinalIgnoreCase))
+                                    : Enumerable.Empty<OpcionCatalogoCargaMasiva>();
+                                <tr>
+                                    <td>Equipo</td><td>@equipo.Clave</td><td>@equipo.Nombre</td>
+                                    <td>@equipo.Contexto</td><td>@equipo.Estado</td><td>@equipo.FilasAfectadas</td>
+                                    <td>
+                                        @if (editable)
+                                        {
+                                            <input type="hidden" name="equipoContexto" value="@equipo.Contexto" />
+                                            <input type="hidden" name="equipoClave" value="@equipo.Clave" />
+                                            <select name="equipoIdElegido" class="select-correccion">
+                                                <option value="0">— No corregir —</option>
+                                                @foreach (var op in opcionesEquipo)
+                                                {
+                                                    <option value="@op.Id">@op.Codigo — @op.Nombre</option>
+                                                }
+                                            </select>
+                                        }
+                                        else
+                                        {
+                                            <span class="texto-suave">—</span>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+
+                @if (puedeReanalizar)
+                {
+                    <div class="acciones">
+                        <button type="submit" class="boton boton-primario">
+                            Aplicar correcciones y reanalizar
+                        </button>
+                        <p class="nota-pie" style="margin: 0;">
+                            La selección se aplicará a <strong>todas las filas</strong> con la
+                            misma referencia del Excel. El servidor vuelve a validar el archivo
+                            completo antes de habilitar «Confirmar»: las contradicciones unidad
+                            /equipo y los cambios de plantilla hacen que la carga quede bloqueada.
+                        </p>
+                    </div>
+                }
+            </form>
         }
 
         @if (resultado.Conciliacion.TieneBloqueos)
         {
             <div class="aviso aviso-error" role="alert">
-                Hay dependencias ambiguas, inválidas o con datos incompletos. Corrija la
-                plantilla y vuelva a analizarla; no se habilitará la confirmación.
+                Hay dependencias ambiguas, inválidas o con datos incompletos. Corríjalas en el
+                aviso de arriba (eligiendo del catálogo o editando el archivo) y reanalice. No
+                se habilitará la confirmación mientras queden bloqueos.
             </div>
         }
 

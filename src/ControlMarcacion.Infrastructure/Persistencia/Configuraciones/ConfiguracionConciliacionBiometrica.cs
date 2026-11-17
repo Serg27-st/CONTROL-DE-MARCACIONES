@@ -28,6 +28,7 @@ public sealed class DecisionVinculacionBiometricaConfiguracion : IEntityTypeConf
         builder.ToTable("DecisionVinculacionBiometrica");
         builder.HasKey(x => x.Id);
         builder.Property(x => x.Pin).HasMaxLength(30).IsRequired();
+        builder.Property(x => x.DocumentoOperativo).HasMaxLength(20);
         builder.Property(x => x.CategoriaEvidencia).HasMaxLength(40).IsRequired();
         builder.Property(x => x.ReferenciaEvidencia).HasMaxLength(160).IsRequired();
         builder.Property(x => x.HuellaEvidencia).HasMaxLength(64).IsRequired();
@@ -46,5 +47,28 @@ public sealed class DecisionVinculacionBiometricaConfiguracion : IEntityTypeConf
         builder.HasOne(x => x.Equipo).WithMany().HasForeignKey(x => x.EquipoId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne(x => x.AsignacionMarcador).WithMany().HasForeignKey(x => x.AsignacionMarcadorId).OnDelete(DeleteBehavior.Restrict);
         builder.ToTable(t => t.HasCheckConstraint("CK_decision_vigencia", "[fecha_fin] IS NULL OR [fecha_fin] >= [fecha_inicio]"));
+    }
+}
+
+public sealed class IdentificacionOperativaBiometricaConfiguracion
+    : IEntityTypeConfiguration<IdentificacionOperativaBiometrica>
+{
+    public void Configure(EntityTypeBuilder<IdentificacionOperativaBiometrica> builder)
+    {
+        builder.ToTable("IdentificacionOperativaBiometrica");
+        builder.HasKey(x => x.Id);
+        builder.Property(x => x.Pin).HasMaxLength(30).IsRequired();
+        builder.Property(x => x.NumeroDocumento).HasMaxLength(20).IsRequired();
+        builder.Property(x => x.HuellaRespaldo).HasMaxLength(64).IsRequired();
+        builder.Property(x => x.Estado).HasConversion<string>().HasMaxLength(20).IsRequired();
+        builder.HasIndex(x => x.DecisionOrigenId).IsUnique();
+        builder.HasIndex(x => new { x.EquipoId, x.Pin, x.FechaInicio });
+        builder.HasOne(x => x.Equipo).WithMany().HasForeignKey(x => x.EquipoId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(x => x.DecisionOrigen).WithMany().HasForeignKey(x => x.DecisionOrigenId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(x => x.Trabajador).WithMany().HasForeignKey(x => x.TrabajadorId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(x => x.AsignacionMarcador).WithMany().HasForeignKey(x => x.AsignacionMarcadorId).OnDelete(DeleteBehavior.Restrict);
+        builder.ToTable(t => t.HasCheckConstraint(
+            "CK_identificacion_operativa_vigencia",
+            "[fecha_fin] IS NULL OR [fecha_fin] >= [fecha_inicio]"));
     }
 }

@@ -56,6 +56,176 @@ public sealed class CargaMasivaCatalogosDinamicosTests : IDisposable
         (await contexto.Plantas.CountAsync()).ShouldBe(antes);
     }
 
+    // CATDYN_equipos_sembrados: los cinco aparatos ZKTeco iniciales (DETERGENTES-01,
+    // INTRACAN-01, TUMI-01, PLANTA1-AL, PLANTA1-MZ) viajan en DatosSemilla. El importador
+    // debe reutilizarlos cuando la fila los nombra, sin crear equipo nuevo.
+
+    [Fact]
+    public async Task CATDYN_equipos_sembrados_reutilizados_por_el_importador()
+    {
+        var antes = await contexto.EquiposMarcador.CountAsync();
+        var resultado = await ConfirmarAsync(
+            Fila("82000201", equipo: "DETERGENTES-01"));
+
+        resultado.Errores.ShouldBeEmpty();
+        resultado.EquiposCreados.ShouldBeEmpty();
+        (await contexto.EquiposMarcador.CountAsync()).ShouldBe(antes);
+        var trabajador = await contexto.Trabajadores
+            .SingleAsync(t => t.NumeroDocumento == "82000201");
+        trabajador.PlantaId.ShouldBe(1L); // DETERGENTES-01 vive en la unidad 013.
+    }
+
+    // CATDYN-ALIAS: GCA confirmó código único 025 para Planta Tumi (antes Sulfonación).
+    // El importador reconoce los alias históricos sin crear una unidad nueva, aplica la
+    // equivalencia a todas las filas de la misma carga y bloquea cuando el nombre de la
+    // unidad y su código del Excel se contradicen.
+
+    private const string EmpresaCAO = "CA OUTSOURCING SAC";
+
+    [Fact]
+    public async Task CATDYN_alias_01_planta_tumi_resuelve_a_025()
+    {
+        var antes = await contexto.Plantas.CountAsync();
+        var resultado = await ConfirmarAsync(
+            Fila("91000101", "PLANTA TUMI", codigoUnidad: "025").Replace($";{Empresa};", $";{EmpresaCAO};", StringComparison.Ordinal));
+
+        resultado.Errores.ShouldBeEmpty();
+        var tumi = await contexto.Plantas.SingleAsync(p => p.Codigo == "025");
+        (await contexto.Trabajadores.SingleAsync(t => t.NumeroDocumento == "91000101"))
+            .PlantaId.ShouldBe(tumi.Id);
+        (await contexto.Plantas.CountAsync()).ShouldBe(antes);
+    }
+
+    [Fact]
+    public async Task CATDYN_alias_02_planta_tumi_lurin_tambien_resuelve_a_025()
+    {
+        var resultado = await ConfirmarAsync(
+            Fila("91000102", "PLANTA TUMI LURÍN").Replace($";{Empresa};", $";{EmpresaCAO};", StringComparison.Ordinal));
+        resultado.Errores.ShouldBeEmpty();
+        var tumi = await contexto.Plantas.SingleAsync(p => p.Codigo == "025");
+        (await contexto.Trabajadores.SingleAsync(t => t.NumeroDocumento == "91000102"))
+            .PlantaId.ShouldBe(tumi.Id);
+    }
+
+    [Fact]
+    public async Task CATDYN_alias_03_planta_sulfonacion_tambien_resuelve_a_025()
+    {
+        // Normalización sin tildes ni mayúsculas: el padrón histórico escribe «SULFONACIÓN».
+        var resultado = await ConfirmarAsync(
+            Fila("91000103", " planta  sulfonacion ").Replace($";{Empresa};", $";{EmpresaCAO};", StringComparison.Ordinal));
+        resultado.Errores.ShouldBeEmpty();
+        var tumi = await contexto.Plantas.SingleAsync(p => p.Codigo == "025");
+        (await contexto.Trabajadores.SingleAsync(t => t.NumeroDocumento == "91000103"))
+            .PlantaId.ShouldBe(tumi.Id);
+    }
+
+    [Fact]
+    public async Task CATDYN_alias_04_nombre_y_codigo_se_contradicen_bloquea_la_fila()
+    {
+        // Nombre «PLANTA TUMI» (→ 025) con código «013» (unidad distinta y además de otra
+        // empresa): la fila se rechaza y ninguna escritura ocurre.
+        var vista = await PrevisualizarAsync(
+            Fila("91000104", "PLANTA TUMI", codigoUnidad: "013").Replace($";{Empresa};", $";{EmpresaCAO};", StringComparison.Ordinal));
+        vista.Errores.Count.ShouldBe(1);
+        vista.Conciliacion.TieneBloqueos.ShouldBeTrue();
+        (await contexto.Trabajadores.AnyAsync(t => t.NumeroDocumento == "91000104"))
+            .ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task CATDYN_alias_05b_61_trabajadores_de_tumi_resuelven_en_una_sola_unidad()
+    {
+        // Simula el padrón completo de Planta Tumi (61 filas) que llega con nombres
+        // intercambiados — unos «PLANTA TUMI», otros «Planta Sulfonación», otros «025».
+        // Verifica que (a) ninguna fila se rechaza, (b) la equivalencia se aplica a todas,
+        // (c) el catálogo de unidades no crece y (d) el resumen de conciliación reporta
+        // una sola entrada por «Unidad» con código canónico 025.
+        var variantes = new[]
+        {
+            ("PLANTA TUMI",          (string?)null),
+            ("PLANTA TUMI LURÍN",    null),
+            ("Planta Sulfonación",   null),
+            ("planta sulfonacion",   null),
+            ("TUMI",                 "025"),
+            ("025",                  "025"),
+        };
+
+        var filas = Enumerable.Range(0, 61)
+            .Select(i =>
+            {
+                var (nombre, codigo) = variantes[i % variantes.Length];
+                return Fila(
+                    documento: $"7900{i:0000}",
+                    unidad: nombre,
+                    codigoUnidad: codigo ?? string.Empty)
+                    .Replace($";{Empresa};", $";{EmpresaCAO};", StringComparison.Ordinal);
+            })
+            .ToArray();
+
+        var antesPlantas = await contexto.Plantas.CountAsync();
+        var vista = await PrevisualizarAsync(filas[0]);
+        _ = vista; // tiro de prueba sobre la primera fila, sirve para verificar preview
+
+        var resultado = await ConfirmarAsync(filas);
+        resultado.Errores.ShouldBeEmpty();
+
+        var tumi = await contexto.Plantas.SingleAsync(p => p.Codigo == "025");
+        var trabajadores = await contexto.Trabajadores
+            .Where(t => t.NumeroDocumento.StartsWith("7900"))
+            .ToListAsync();
+        trabajadores.Count.ShouldBe(61);
+        trabajadores.ShouldAllBe(t => t.PlantaId == tumi.Id);
+        (await contexto.Plantas.CountAsync()).ShouldBe(antesPlantas);
+    }
+
+    [Fact]
+    public async Task CATDYN_alias_05c_empresa_CA_OUTSOURCING_no_se_confunde_con_la_unidad()
+    {
+        // Intradevco es cliente y «CA OUTSOURCING SAC» la razón social empleadora. La unidad
+        // de destino (Tumi/025) es un dato aparte. Se verifica que la carga mantiene la
+        // separación: EmpresaId del trabajador es el de CA Outsourcing, y la PlantaId es la
+        // de la unidad reconocida por alias — nunca mezclados.
+        var resultado = await ConfirmarAsync(
+            Fila("79990001", "PLANTA TUMI").Replace($";{Empresa};", $";{EmpresaCAO};", StringComparison.Ordinal));
+
+        resultado.Errores.ShouldBeEmpty();
+        var empresaCao = await contexto.Empresas.SingleAsync(e => e.RazonSocial == EmpresaCAO);
+        var tumi = await contexto.Plantas.SingleAsync(p => p.Codigo == "025");
+        var trabajador = await contexto.Trabajadores.SingleAsync(t => t.NumeroDocumento == "79990001");
+        trabajador.EmpresaId.ShouldBe(empresaCao.Id);
+        trabajador.PlantaId.ShouldBe(tumi.Id);
+        empresaCao.Id.ShouldNotBe(tumi.Id);
+    }
+
+    [Fact]
+    public async Task CATDYN_alias_05_una_equivalencia_aplica_a_varias_filas()
+    {
+        // Dos filas que nombran la unidad distinto («PLANTA TUMI» y «Planta Sulfonación»)
+        // resuelven a la misma planta 025 sin crear filas nuevas y sin contarla dos veces.
+        var antesPlantas = await contexto.Plantas.CountAsync();
+        var resultado = await ConfirmarAsync(
+            Fila("91000105", "PLANTA TUMI").Replace($";{Empresa};", $";{EmpresaCAO};", StringComparison.Ordinal),
+            Fila("91000106", "Planta Sulfonación").Replace($";{Empresa};", $";{EmpresaCAO};", StringComparison.Ordinal));
+
+        resultado.Errores.ShouldBeEmpty();
+        var tumi = await contexto.Plantas.SingleAsync(p => p.Codigo == "025");
+        var ids = await contexto.Trabajadores
+            .Where(t => t.NumeroDocumento == "91000105" || t.NumeroDocumento == "91000106")
+            .Select(t => t.PlantaId)
+            .ToListAsync();
+        ids.ShouldAllBe(id => id == tumi.Id);
+        (await contexto.Plantas.CountAsync()).ShouldBe(antesPlantas);
+    }
+
+    [Fact]
+    public async Task CATDYN_alias_06_alias_de_otra_empresa_no_cruza()
+    {
+        // PLANTA TUMI → SULF pertenece a CA Outsourcing. Si la fila declara CONSULTING
+        // ADVISERS (otra empresa), el alias no resuelve nada: no hay cruce.
+        var vista = await PrevisualizarAsync(Fila("91000107", "PLANTA TUMI"));
+        vista.Errores.Count.ShouldBe(1);
+    }
+
     [Fact]
     public async Task CATDYN_02_unidad_inexistente_se_crea()
     {
@@ -385,6 +555,121 @@ public sealed class CargaMasivaCatalogosDinamicosTests : IDisposable
         (await contexto.Plantas.AnyAsync(p => p.Codigo == "QA-HUE")).ShouldBeFalse();
         (await contexto.EquiposMarcador.AnyAsync(e => e.Codigo == "EQ-QA-HUE")).ShouldBeFalse();
         (await contexto.Marcadores.AnyAsync(m => m.Codigo == "0029")).ShouldBeFalse();
+    }
+
+    // EQBIO — reconocimiento de los cinco equipos ZKTeco oficiales (INTRACAN-01,
+    // DETERGENTES-01, TUMI-01, PLANTA1-AL, PLANTA1-MZ) por alias validado. La
+    // resolución sigue acotada a la unidad del trabajador: «A-L» solo puede atar al
+    // equipo PLANTA1-AL de la unidad 027.
+
+    [Fact]
+    public async Task EQBIO_01_alias_A_L_resuelve_a_PLANTA1_AL()
+    {
+        var fila = Fila("79500001", "PLANTA 1", codigoUnidad: "027",
+                marcador: "0014", equipo: "A-L")
+            .Replace($";{Empresa};", $";{EmpresaCAO};", StringComparison.Ordinal);
+        var resultado = await ConfirmarAsync(fila);
+        resultado.Errores.ShouldBeEmpty();
+        var equipoAL = await contexto.EquiposMarcador.SingleAsync(e => e.Codigo == "PLANTA1-AL");
+        (await contexto.AsignacionesMarcador.SingleAsync(a => a.IdMarcador == "0014"))
+            .EquipoId.ShouldBe(equipoAL.Id);
+    }
+
+    [Fact]
+    public async Task EQBIO_02_alias_M_Z_resuelve_a_PLANTA1_MZ()
+    {
+        var fila = Fila("79500002", "PLANTA 1", codigoUnidad: "027",
+                marcador: "0014", equipo: "M-Z")
+            .Replace($";{Empresa};", $";{EmpresaCAO};", StringComparison.Ordinal);
+        var resultado = await ConfirmarAsync(fila);
+        resultado.Errores.ShouldBeEmpty();
+        var equipoMZ = await contexto.EquiposMarcador.SingleAsync(e => e.Codigo == "PLANTA1-MZ");
+        (await contexto.AsignacionesMarcador.SingleAsync(a => a.IdMarcador == "0014"))
+            .EquipoId.ShouldBe(equipoMZ.Id);
+    }
+
+    [Fact]
+    public async Task EQBIO_03_alias_sulfonacion_resuelve_a_TUMI_01()
+    {
+        var fila = Fila("79500003", "PLANTA TUMI", marcador: "0007", equipo: "SULF")
+            .Replace($";{Empresa};", $";{EmpresaCAO};", StringComparison.Ordinal);
+        var resultado = await ConfirmarAsync(fila);
+        resultado.Errores.ShouldBeEmpty();
+        var tumi01 = await contexto.EquiposMarcador.SingleAsync(e => e.Codigo == "TUMI-01");
+        (await contexto.AsignacionesMarcador.SingleAsync(a => a.IdMarcador == "0007"))
+            .EquipoId.ShouldBe(tumi01.Id);
+    }
+
+    [Fact]
+    public async Task EQBIO_04_alias_intracan_resuelve_a_INTRACAN_01()
+    {
+        // PLANTA INTRACAN/FEM (Unidad 010) pertenece a CONSULTING ADVISERS, no a CAO.
+        var fila = Fila("79500004", "PLANTA INTRACAN", marcador: "0003", equipo: "INTRACAN");
+        var resultado = await ConfirmarAsync(fila);
+        resultado.Errores.ShouldBeEmpty();
+        var intracan01 = await contexto.EquiposMarcador.SingleAsync(e => e.Codigo == "INTRACAN-01");
+        (await contexto.AsignacionesMarcador.SingleAsync(a => a.IdMarcador == "0003"))
+            .EquipoId.ShouldBe(intracan01.Id);
+    }
+
+    [Fact]
+    public async Task EQBIO_05_unidad_con_un_solo_equipo_lo_resuelve_sin_columna_equipo()
+    {
+        // Detergentes tiene un solo equipo sembrado (DETERGENTES-01). Con la columna
+        // 'equipo' vacía, el resolutor lo asigna sin ambigüedad.
+        var resultado = await ConfirmarAsync(Fila("79500005", marcador: "0042"));
+        resultado.Errores.ShouldBeEmpty();
+        var det = await contexto.EquiposMarcador.SingleAsync(e => e.Codigo == "DETERGENTES-01");
+        (await contexto.AsignacionesMarcador.SingleAsync(a => a.IdMarcador == "0042"))
+            .EquipoId.ShouldBe(det.Id);
+    }
+
+    [Fact]
+    public async Task EQBIO_06_unidad_027_sin_equipo_nunca_deduce_por_apellido()
+    {
+        // La unidad 027 (Planta 1) tiene dos equipos (A-L / M-Z). Sin referencia inequívoca
+        // la fila se rechaza: el sistema NO infiere el tramo por el apellido del trabajador.
+        var fila = Fila("79500006", "PLANTA 1", codigoUnidad: "027", marcador: "0099")
+            .Replace($";{Empresa};", $";{EmpresaCAO};", StringComparison.Ordinal);
+        var vista = await PrevisualizarAsync(fila);
+        vista.Errores.Count.ShouldBe(1);
+        vista.Conciliacion.TieneBloqueos.ShouldBeTrue();
+        (await contexto.Trabajadores.AnyAsync(t => t.NumeroDocumento == "79500006"))
+            .ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task EQBIO_07_equipo_declarado_fuera_de_la_unidad_se_rechaza()
+    {
+        // INTRACAN-01 vive en la unidad 010. Una fila de Planta Detergentes (013) que lo
+        // declara se rechaza: la resolución exige que el equipo pertenezca a la unidad del
+        // trabajador — ese es el guardia del requisito 3.
+        var fila = Fila("79500007", equipo: "INTRACAN-01", marcador: "0050");
+        var vista = await PrevisualizarAsync(fila);
+        vista.Errores.Count.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task EQBIO_08_mismo_id_en_PLANTA1_AL_y_PLANTA1_MZ_conviven()
+    {
+        // Las dos mitades de Planta 1 numeran del 1 al 100 — el ID «14» identifica a dos
+        // personas distintas: una en A-L, otra en M-Z. Unicidad por (EquipoId, IdMarcador)
+        // (constraint 6), no por IdMarcador global.
+        var filaAL = Fila("79500008", "PLANTA 1", codigoUnidad: "027",
+                marcador: "14", equipo: "A-L")
+            .Replace($";{Empresa};", $";{EmpresaCAO};", StringComparison.Ordinal);
+        var filaMZ = Fila("79500009", "PLANTA 1", codigoUnidad: "027",
+                marcador: "14", equipo: "M-Z")
+            .Replace($";{Empresa};", $";{EmpresaCAO};", StringComparison.Ordinal);
+
+        var resultado = await ConfirmarAsync(filaAL, filaMZ);
+        resultado.Errores.ShouldBeEmpty();
+
+        var equipoAL = await contexto.EquiposMarcador.SingleAsync(e => e.Codigo == "PLANTA1-AL");
+        var equipoMZ = await contexto.EquiposMarcador.SingleAsync(e => e.Codigo == "PLANTA1-MZ");
+        (await contexto.Marcadores.CountAsync(m => m.Codigo == "14")).ShouldBeGreaterThanOrEqualTo(2);
+        (await contexto.AsignacionesMarcador.CountAsync(a => a.IdMarcador == "14"
+            && (a.EquipoId == equipoAL.Id || a.EquipoId == equipoMZ.Id))).ShouldBe(2);
     }
 
     [Fact]

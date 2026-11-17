@@ -16,6 +16,7 @@
 
 <div class="rejilla">
     <div class="tarjeta"><strong>@Model.Confirmables</strong><br />Confirmables</div>
+    <div class="tarjeta"><strong>@Model.IdentificacionesPendientes</strong><br />DNI operativos pendientes</div>
     <div class="tarjeta"><strong>@Model.YaVinculados</strong><br />Ya vinculados</div>
     <div class="tarjeta"><strong>@Model.RevisionManual</strong><br />Revisión manual</div>
     <div class="tarjeta"><strong>@Model.Conflictos</strong><br />Conflictos</div>
@@ -28,7 +29,7 @@
     <div class="tabla-contenedor">
         <table class="tabla">
             <thead>
-                <tr><th>Elegir</th><th>#</th><th>Trabajador</th><th>DNI</th><th>PIN</th><th>Fecha</th><th>Vigencia</th><th>Estado</th><th>Diagnóstico</th></tr>
+                <tr><th>Elegir</th><th>#</th><th>Decisión</th><th>Trabajador</th><th>DNI</th><th>PIN</th><th>PMV</th><th>Fecha</th><th>Vigencia</th><th>Estado</th><th>Diagnóstico</th></tr>
             </thead>
             <tbody>
             @foreach (var fila in Model.Filas)
@@ -45,9 +46,17 @@
                         }
                     </td>
                     <td>@fila.IndiceRegistro</td>
+                    <td>
+                        @(fila.Operacion == "AmpliacionHistorica"
+                            ? "Ampliación histórica"
+                            : fila.Direccion == "PinHaciaDniPendiente"
+                                ? "PIN → DNI pendiente"
+                                : "DNI → PIN")
+                    </td>
                     <td>@fila.Trabajador</td>
                     <td><code>@fila.Documento</code></td>
                     <td><code>@fila.Pin</code></td>
+                    <td>@fila.MarcacionesProvisionalesCoincidentes</td>
                     <td>@fila.FechaInicio.ToString("dd/MM/yyyy")@(fila.FechaFin is { } fin ? $"–{fin:dd/MM/yyyy}" : "")</td>
                     <td>@fila.NaturalezaVigencia</td>
                     <td><span class="etiqueta @(fila.EsConfirmable ? "etiqueta-puntual" : "etiqueta-incompleto")">@fila.Resultado</span></td>

@@ -141,8 +141,8 @@
                     <option value="">Todos</option>
                     @foreach (var eq in Model.Equipos)
                     {
-                        @* La planta se nombra salvo que ya se esté filtrando por ella. Un
-                           aparato de otra planta sí la lleva: es una combinación que no
+                        @* La unidad se nombra salvo que ya se esté filtrando por ella. Un
+                           aparato de otra unidad sí la lleva: es una combinación que no
                            devuelve a nadie y tiene que verse. *@
                         var etiqueta = Model.Filtro.PlantaId == eq.PlantaId
                             ? eq.Nombre

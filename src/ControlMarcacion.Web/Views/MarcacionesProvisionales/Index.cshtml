@@ -1,199 +1,405 @@
 @model MarcacionesProvisionalesVm
 @{
     ViewData["Title"] = "Marcaciones provisionales";
-    var tieneResultados = Model.Resultado is not null;
-    var jornadas = Model.Resultado?.Jornadas ?? [];
+    var resultado = Model.Resultado;
+    var tieneResultados = resultado is not null;
+    var esPlanta = Model.Modo == ModoConsultaPmv.Planta;
+    var jornadasConMarcacion = (resultado?.Jornadas ?? []).Where(j => j.CantidadMarcaciones > 0).ToList();
+    var marcacionesVinculadas = jornadasConMarcacion.Where(j => j.TrabajadorId.HasValue).ToList();
+    var identificadoresSinVincular = jornadasConMarcacion.Where(j => !j.TrabajadorId.HasValue).ToList();
+    var jornadasSinMarcacion = (resultado?.Jornadas ?? [])
+        .Where(j => j.CantidadMarcaciones == 0 && j.TrabajadorId.HasValue).ToList();
 }
 
-<h1>Marcaciones provisionales</h1>
-<p class="texto-secundario">
-    Carga y consulta provisional de marcaciones. Este módulo no calcula horas extras,
-    tardanzas ni tareo — solo muestra las marcaciones crudas cruzadas con el padrón.
-</p>
-@if (User.IsInRole(RolesSistema.Coordinador))
-{
-    <p>
-        <a class="boton boton-secundario" asp-controller="VinculacionesBiometricas" asp-action="Index">Vincular usuarios de user.u</a>
-    </p>
-}
+<div class="pmv-pagina">
+    <header class="pmv-cabecera">
+        <div>
+            <p class="pmv-sobretitulo">Módulo independiente</p>
+            <h1>Marcaciones provisionales</h1>
+            <p class="texto-secundario pmv-introduccion">
+                Importe y revise marcaciones crudas cruzadas con el padrón. PMV no calcula
+                horas extras, tardanzas ni tareo, y no alimenta las marcaciones oficiales.
+            </p>
+        </div>
+        @if (User.IsInRole(RolesSistema.Coordinador))
+        {
+            <a class="boton boton-secundario" asp-controller="VinculacionesBiometricas" asp-action="Index">
+                Vincular usuarios de user.u
+            </a>
+        }
+    </header>
 
-@* ─── Carga de archivo ─── *@
-<section class="seccion">
-    <h2>Cargar archivo</h2>
-    <form method="post" asp-action="Importar" enctype="multipart/form-data">
-        @Html.AntiForgeryToken()
-        <div class="fila-formulario">
-            <div class="campo">
+    <nav class="pmv-indice" aria-label="Secciones de marcaciones provisionales">
+        <a href="#pmv-importacion">1. Importar marcaciones</a>
+        <a href="#pmv-alcance">2. Consultar marcaciones</a>
+        <a href="#pmv-resultados">3. Resultados de consulta</a>
+        <a href="#pmv-observaciones">4. Observaciones</a>
+        <a href="#pmv-exportacion">5. Exportación e historial</a>
+    </nav>
+
+    <section id="pmv-importacion" class="pmv-seccion" aria-labelledby="pmv-importacion-titulo">
+        <div class="pmv-seccion-cabecera">
+            <div><p class="pmv-paso">Paso 1</p><h2 id="pmv-importacion-titulo">Importar marcaciones</h2></div>
+            <p>Carga los archivos del reloj biométrico correspondiente.</p>
+        </div>
+
+        <form method="post" asp-action="Importar" enctype="multipart/form-data" class="pmv-formulario pmv-formulario-importacion">
+            @Html.AntiForgeryToken()
+            <div class="campo pmv-campo-ancho">
                 <label for="equipoIdCarga">Equipo marcador</label>
                 <select id="equipoIdCarga" name="equipoId" required>
-                    <option value="">— Seleccione —</option>
-                    @foreach (var eq in Model.Equipos)
+                    <option value="">— Seleccione un equipo —</option>
+                    @foreach (var grupo in Model.Equipos.GroupBy(e => new { e.PlantaId, e.Planta }))
                     {
-                        <option value="@eq.Id">@eq.Codigo — @eq.Nombre (@eq.Planta)</option>
+                        <optgroup label="@grupo.Key.Planta">
+                            @foreach (var eq in grupo)
+                            {
+                                <option value="@eq.Id">@eq.Codigo — @eq.Nombre</option>
+                            }
+                        </optgroup>
                     }
                 </select>
             </div>
-            <div class="campo">
-                <label for="archivoCarga">Archivo (.txt / .dat)</label>
-                <input type="file" id="archivoCarga" name="archivo"
-                       accept=".txt,.dat,.TXT,.DAT" required />
+            <div class="campo pmv-campo-archivo">
+                <label for="archivoCarga">Archivo de marcaciones</label>
+                <input type="file" id="archivoCarga" name="archivo" accept=".txt,.dat,.TXT,.DAT"
+                       aria-describedby="pmv-ayuda-archivo" required />
+                <small id="pmv-ayuda-archivo" class="texto-secundario">Formatos admitidos: TXT o DAT. Máximo configurado: 20 MB.</small>
             </div>
-            <div class="campo campo-boton">
-                <button type="submit" class="boton boton-principal">Cargar</button>
+            <div class="pmv-acciones-formulario">
+                <button type="submit" class="boton boton-primario">Importar archivo</button>
             </div>
-        </div>
-    </form>
-</section>
+        </form>
 
-@* ─── Consulta ─── *@
-<section class="seccion">
-    <h2>Consultar marcaciones</h2>
-    <form method="get" asp-action="Consulta">
-        <div class="fila-formulario">
-            <div class="campo">
-                <label for="equipoIdConsulta">Equipo marcador</label>
-                <select id="equipoIdConsulta" name="equipoId" required>
-                    <option value="">— Seleccione —</option>
-                    @foreach (var eq in Model.Equipos)
-                    {
-                        if (Model.EquipoId == eq.Id)
-                        {
-                            <option value="@eq.Id" selected>@eq.Codigo — @eq.Nombre (@eq.Planta)</option>
-                        }
-                        else
-                        {
-                            <option value="@eq.Id">@eq.Codigo — @eq.Nombre (@eq.Planta)</option>
-                        }
-                    }
-                </select>
-            </div>
-            <div class="campo">
-                <label for="fechaInicio">Desde</label>
-                <input type="date" id="fechaInicio" name="fechaInicio"
-                       value="@Model.FechaInicio?.ToString("yyyy-MM-dd")" required />
-            </div>
-            <div class="campo">
-                <label for="fechaFin">Hasta</label>
-                <input type="date" id="fechaFin" name="fechaFin"
-                       value="@Model.FechaFin?.ToString("yyyy-MM-dd")" required />
-            </div>
-            <div class="campo campo-boton">
-                <button type="submit" class="boton boton-principal">Consultar</button>
-            </div>
-        </div>
-    </form>
-</section>
-
-@* ─── Resultados ─── *@
-@if (tieneResultados)
-{
-    var resultado = Model.Resultado!;
-
-    <section class="seccion">
-        <div class="encabezado-seccion">
-            <h2>Resultados — @jornadas.Count jornada(s) en @resultado.TotalDias día(s)</h2>
-
-            @if (!resultado.RangoExcedeMaximoExportacion && jornadas.Count > 0)
-            {
-                <a class="boton boton-secundario"
-                   asp-action="Exportar"
-                   asp-route-equipoId="@Model.EquipoId"
-                   asp-route-fechaInicio="@Model.FechaInicio?.ToString("yyyy-MM-dd")"
-                   asp-route-fechaFin="@Model.FechaFin?.ToString("yyyy-MM-dd")">
-                    Exportar Excel
-                </a>
-            }
-        </div>
-
-        @if (resultado.AdvertenciaRangoExcesivo)
+        @if (Model.Historial.Count > 0)
         {
-            <div class="aviso aviso-advertencia" role="status">
-                El rango consultado supera los 30 días recomendados.
-                @if (resultado.RangoExcedeMaximoExportacion)
+            var ultimaCarga = Model.Historial.OrderByDescending(h => h.FechaCarga).First();
+            <div class="pmv-ultima-carga">
+                <strong>Última carga registrada:</strong> @ultimaCarga.NombreArchivo · @ultimaCarga.EquipoDescripcion ·
+                @ultimaCarga.FilasInsertadas insertada(s) ·
+                @if (ultimaCarga.FilasRechazadas > 0)
                 {
-                    <strong>No se puede exportar: máximo 40 días.</strong>
+                    <span class="pmv-texto-alerta">@ultimaCarga.FilasRechazadas rechazada(s)</span>
                 }
-            </div>
-        }
-
-        @if (jornadas.Count > 0)
-        {
-            <div class="tabla-responsive">
-                <table class="tabla">
-                    <thead>
-                        <tr>
-                            <th>Fecha</th>
-                            <th>ID marcador</th>
-                            <th>DNI</th>
-                            <th>Apellido paterno</th>
-                            <th>Apellido materno</th>
-                            <th>Nombres</th>
-                            <th>Ingreso</th>
-                            <th>Salida</th>
-                            <th>Turno</th>
-                            <th>Unidad</th>
-                            <th>Observación</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @foreach (var j in jornadas)
-                        {
-                            <tr class="@(j.TrabajadorId is null ? "fila-advertencia" : "")">
-                                <td>@j.Fecha.ToString("dd/MM/yyyy")</td>
-                                <td>@j.IdMarcador</td>
-                                <td>@(j.NumeroDocumento ?? "—")</td>
-                                <td>@(j.ApellidoPaterno ?? "—")</td>
-                                <td>@(j.ApellidoMaterno ?? "—")</td>
-                                <td>@(j.Nombres ?? "—")</td>
-                                <td>@(j.HoraIngreso?.ToString("HH:mm") ?? "—")</td>
-                                <td>@(j.HoraSalida?.ToString("HH:mm") ?? "—")</td>
-                                <td title="@j.TurnoCodigo">@(j.TurnoNombre ?? "—")</td>
-                                <td>@(j.Planta ?? "—")</td>
-                                <td class="texto-secundario">@j.Observacion</td>
-                            </tr>
-                        }
-                    </tbody>
-                </table>
+                else
+                {
+                    <span>sin filas rechazadas</span>
+                }
             </div>
         }
         else
         {
-            <p class="texto-secundario">No se encontraron marcaciones provisionales en el rango indicado.</p>
+            <div class="pmv-estado-vacio pmv-estado-vacio-compacto">Todavía no hay importaciones provisionales registradas.</div>
         }
     </section>
-}
 
-@* ─── Historial de cargas ─── *@
-@if (Model.Historial.Count > 0)
-{
-    <section class="seccion">
-        <h2>Historial de cargas provisionales</h2>
-        <div class="tabla-responsive">
-            <table class="tabla">
-                <thead>
-                    <tr>
-                        <th>Fecha de carga</th>
-                        <th>Archivo</th>
-                        <th>Equipo</th>
-                        <th>Marcaciones</th>
-                        <th>Rechazadas</th>
-                        <th>Cargado por</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    @foreach (var h in Model.Historial)
+    <section id="pmv-alcance" class="pmv-seccion" aria-labelledby="pmv-alcance-titulo">
+        <div class="pmv-seccion-cabecera">
+            <div><p class="pmv-paso">Paso 2</p><h2 id="pmv-alcance-titulo">Consultar marcaciones</h2></div>
+            <p>Selecciona la unidad, equipo y período que deseas revisar.</p>
+        </div>
+
+        <div class="pmv-modalidades">
+            <article class="pmv-panel @(tieneResultados && !esPlanta ? "pmv-panel-activo" : null)">
+                <h3>Equipo específico</h3>
+                <p class="texto-secundario">Consulta únicamente las asignaciones y marcaciones del equipo elegido.</p>
+                <form method="get" asp-action="Consulta" class="pmv-formulario">
+                    <div class="campo pmv-campo-ancho">
+                        <label for="equipoIdConsulta">Equipo marcador</label>
+                        <select id="equipoIdConsulta" name="equipoId" required>
+                            <option value="">— Seleccione un equipo —</option>
+                            @foreach (var grupo in Model.Equipos.GroupBy(e => new { e.PlantaId, e.Planta }))
+                            {
+                                <optgroup label="@grupo.Key.Planta">
+                                    @foreach (var eq in grupo)
+                                    {
+                                        if (Model.EquipoId == eq.Id)
+                                        {
+                                            <option value="@eq.Id" selected>@eq.Codigo — @eq.Nombre</option>
+                                        }
+                                        else
+                                        {
+                                            <option value="@eq.Id">@eq.Codigo — @eq.Nombre</option>
+                                        }
+                                    }
+                                </optgroup>
+                            }
+                        </select>
+                    </div>
+                    <div class="campo">
+                        <label for="fechaInicio">Desde</label>
+                        <input type="date" id="fechaInicio" name="fechaInicio"
+                               value="@(Model.Modo == ModoConsultaPmv.Equipo ? Model.FechaInicio?.ToString("yyyy-MM-dd") : null)" required />
+                    </div>
+                    <div class="campo">
+                        <label for="fechaFin">Hasta</label>
+                        <input type="date" id="fechaFin" name="fechaFin"
+                               value="@(Model.Modo == ModoConsultaPmv.Equipo ? Model.FechaFin?.ToString("yyyy-MM-dd") : null)" required />
+                    </div>
+                    <div class="pmv-acciones-formulario">
+                        <button type="submit" class="boton boton-primario">Consultar equipo</button>
+                    </div>
+                </form>
+            </article>
+
+            <article class="pmv-panel @(tieneResultados && esPlanta ? "pmv-panel-activo" : null)">
+                <h3>Unidad completa</h3>
+                <p class="texto-secundario">Incluye los equipos de la unidad y el padrón vigente disponible para el rango.</p>
+                <form method="get" asp-action="ConsultaPorPlanta" class="pmv-formulario">
+                    <div class="campo pmv-campo-ancho">
+                        <label for="plantaIdConsulta">Unidad</label>
+                        <select id="plantaIdConsulta" name="plantaId" required>
+                            <option value="">— Seleccione una unidad —</option>
+                            @foreach (var p in Model.Plantas)
+                            {
+                                if (Model.PlantaId == p.Id)
+                                {
+                                    <option value="@p.Id" selected>@p.Nombre</option>
+                                }
+                                else
+                                {
+                                    <option value="@p.Id">@p.Nombre</option>
+                                }
+                            }
+                        </select>
+                    </div>
+                    <div class="campo">
+                        <label for="fechaInicioPlanta">Desde</label>
+                        <input type="date" id="fechaInicioPlanta" name="fechaInicio"
+                               value="@(Model.Modo == ModoConsultaPmv.Planta ? Model.FechaInicio?.ToString("yyyy-MM-dd") : null)" required />
+                    </div>
+                    <div class="campo">
+                        <label for="fechaFinPlanta">Hasta</label>
+                        <input type="date" id="fechaFinPlanta" name="fechaFin"
+                               value="@(Model.Modo == ModoConsultaPmv.Planta ? Model.FechaFin?.ToString("yyyy-MM-dd") : null)" required />
+                    </div>
+                    <div class="pmv-acciones-formulario">
+                        <button type="submit" class="boton boton-primario">Consultar unidad</button>
+                    </div>
+                </form>
+            </article>
+        </div>
+
+        @if (tieneResultados)
+        {
+            <div class="pmv-alcance-activo" role="status">
+                <strong>Alcance consultado:</strong> @(esPlanta ? "Unidad completa" : "Equipo específico") ·
+                @Model.FechaInicio?.ToString("dd/MM/yyyy")–@Model.FechaFin?.ToString("dd/MM/yyyy") · @resultado!.TotalDias día(s)
+            </div>
+        }
+    </section>
+
+    <section id="pmv-resultados" class="pmv-seccion" aria-labelledby="pmv-resultados-titulo">
+        <div class="pmv-seccion-cabecera">
+            <div><p class="pmv-paso">Paso 3</p><h2 id="pmv-resultados-titulo">Resultados de consulta</h2></div>
+            <p>Consulta un resumen de las marcaciones y despliega los registros cuando lo necesites.</p>
+        </div>
+
+        @if (!tieneResultados)
+        {
+            <div class="pmv-estado-vacio"><strong>Consulta pendiente de ejecutar</strong><span>Seleccione equipo o unidad y un período.</span></div>
+        }
+        else if (resultado!.Jornadas.Count == 0)
+        {
+            <div class="pmv-estado-vacio"><strong>Sin trabajadores o jornadas disponibles</strong><span>No hay datos en el alcance consultado.</span></div>
+        }
+        else if (marcacionesVinculadas.Count == 0)
+        {
+            <div class="pmv-estado-vacio"><strong>Sin marcaciones vinculadas para mostrar</strong><span>Revise Observaciones para consultar los otros estados disponibles.</span></div>
+        }
+        else
+        {
+            <div class="pmv-resumen" aria-label="Resumen de consulta">
+                <div><strong>@marcacionesVinculadas.Count</strong><span>con trabajador vinculado</span></div>
+                <div><strong>@identificadoresSinVincular.Count</strong><span>ID sin vincular</span></div>
+                <div><strong>@jornadasSinMarcacion.Count</strong><span>sin marcaciones</span></div>
+            </div>
+            <div class="pmv-accesos-resultados">
+                <p>@jornadasConMarcacion.Count jornada(s) con marcaciones en el alcance consultado.</p>
+                <a class="pmv-enlace-paso" href="#pmv-exportacion">Ir a exportación</a>
+            </div>
+            <details class="pmv-desplegable" data-pmv-resultados-detalle>
+                <summary>
+                    <span><strong>Ver marcaciones vinculadas</strong><small>Tabla completa de resultados</small></span>
+                    <span class="etiqueta etiqueta-puntual" data-pmv-resultados-conteo>@marcacionesVinculadas.Count registro(s)</span>
+                </summary>
+                <div class="pmv-desplegable-contenido">
+                    <div class="pmv-herramientas-tabla">
+                        <div class="campo">
+                            <label for="pmv-busqueda-resultados">Buscar en las marcaciones mostradas</label>
+                            <input type="search" id="pmv-busqueda-resultados" data-pmv-busqueda
+                                   placeholder="DNI, nombre, ID, turno u observación" aria-controls="pmv-tabla-resultados" />
+                        </div>
+                        <p id="pmv-conteo-busqueda" class="texto-secundario" aria-live="polite">@marcacionesVinculadas.Count registro(s) mostrado(s)</p>
+                    </div>
+                    <div class="tabla-contenedor pmv-tabla-contenedor">
+                        <table id="pmv-tabla-resultados" class="tabla pmv-tabla" data-pmv-tabla>
+                            <caption class="sr-only">Marcaciones con trabajador vinculado</caption>
+                            <thead><tr><th>Fecha</th><th>ID marcador</th><th>DNI</th><th>Trabajador</th><th>Ingreso</th><th>Salida</th><th>Turno</th><th>Unidad</th><th>Área / C. costo</th><th>Observación</th></tr></thead>
+                            <tbody>
+                                @foreach (var j in marcacionesVinculadas)
+                                {
+                                    <tr data-pmv-fila>
+                                        <td>@j.Fecha.ToString("dd/MM/yyyy")</td>
+                                        <td class="pmv-identificador">@j.IdMarcador</td>
+                                        <td>@(j.NumeroDocumento ?? "—")</td>
+                                        <td><strong>@(string.Join(" ", new[] { j.ApellidoPaterno, j.ApellidoMaterno }.Where(x => !string.IsNullOrWhiteSpace(x))))</strong><small>@(j.Nombres ?? "—")</small></td>
+                                        <td>@(j.HoraIngreso?.ToString("HH:mm") ?? "—")</td>
+                                        <td>@(j.HoraSalida?.ToString("HH:mm") ?? "—")</td>
+                                        <td title="@j.TurnoCodigo">@(j.TurnoNombre ?? "—")</td>
+                                        <td>@(j.Planta ?? "—")</td>
+                                        <td>@(j.Area ?? "—") @if (!string.IsNullOrWhiteSpace(j.CentroCosto)) { <small>@j.CentroCosto</small> }</td>
+                                        <td class="texto-secundario">@(j.Observacion ?? "—")</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="pmv-estado-vacio pmv-sin-coincidencias" data-pmv-sin-coincidencias hidden>No hay coincidencias dentro de las marcaciones mostradas.</div>
+                </div>
+            </details>
+        }
+    </section>
+
+    <section id="pmv-observaciones" class="pmv-seccion" aria-labelledby="pmv-observaciones-titulo">
+        <div class="pmv-seccion-cabecera">
+            <div><p class="pmv-paso">Paso 4</p><h2 id="pmv-observaciones-titulo">Observaciones</h2></div>
+            <p>Estos grupos describen datos disponibles; no determinan faltas laborales ni corrigen identidades.</p>
+        </div>
+
+        @if (!tieneResultados)
+        {
+            <div class="pmv-estado-vacio pmv-estado-vacio-compacto">Las observaciones aparecerán después de ejecutar una consulta.</div>
+        }
+        else
+        {
+            <div class="pmv-observaciones-rejilla">
+                <details class="pmv-desplegable pmv-panel-observacion">
+                    <summary>
+                        <span><strong>Trabajadores sin marcaciones</strong><small>Jornadas sin registros biométricos en el período consultado. No equivale a una falta laboral.</small></span>
+                        <span class="etiqueta etiqueta-incompleto">@jornadasSinMarcacion.Count jornada(s)</span>
+                    </summary>
+                    <div class="pmv-desplegable-contenido">
+                        @if (jornadasSinMarcacion.Count == 0)
+                        {
+                            <div class="pmv-estado-vacio pmv-estado-vacio-compacto">No hay jornadas de trabajadores reconocidos sin marcaciones.</div>
+                        }
+                        else
+                        {
+                            <div class="tabla-contenedor pmv-tabla-contenedor">
+                                <table class="tabla pmv-tabla pmv-tabla-compacta">
+                                    <caption class="sr-only">Trabajadores reconocidos sin marcaciones</caption>
+                                    <thead><tr><th>Fecha</th><th>DNI</th><th>Trabajador</th><th>ID marcador</th><th>Turno</th><th>Unidad</th></tr></thead>
+                                    <tbody>
+                                        @foreach (var j in jornadasSinMarcacion)
+                                        {
+                                            <tr><td>@j.Fecha.ToString("dd/MM/yyyy")</td><td>@(j.NumeroDocumento ?? "—")</td><td>@(string.Join(" ", new[] { j.ApellidoPaterno, j.ApellidoMaterno, j.Nombres }.Where(x => !string.IsNullOrWhiteSpace(x))))</td><td class="pmv-identificador">@(string.IsNullOrWhiteSpace(j.IdMarcador) ? "—" : j.IdMarcador)</td><td>@(j.TurnoNombre ?? "—")</td><td>@(j.Planta ?? "—")</td></tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        }
+                    </div>
+                </details>
+
+                <details class="pmv-desplegable pmv-panel-observacion">
+                    <summary>
+                        <span><strong>Identificadores sin trabajador vinculado</strong><small>Marcaciones cuyo identificador todavía no está asociado a un trabajador.</small></span>
+                        <span class="etiqueta pmv-etiqueta-alerta">@identificadoresSinVincular.Count jornada(s) con ID sin vincular</span>
+                    </summary>
+                    <div class="pmv-desplegable-contenido">
+                        @if (identificadoresSinVincular.Count == 0)
+                        {
+                            <div class="pmv-estado-vacio pmv-estado-vacio-compacto">No hay identificadores con marcaciones pendientes de vinculación.</div>
+                        }
+                        else
+                        {
+                            <div class="tabla-contenedor pmv-tabla-contenedor">
+                                <table class="tabla pmv-tabla pmv-tabla-compacta">
+                                    <caption class="sr-only">Identificadores con marcaciones sin trabajador vinculado</caption>
+                                    <thead><tr><th>Fecha</th><th>Equipo</th><th>ID marcador</th><th>DNI operativo pendiente</th><th>Marcaciones del día</th><th>Observación</th></tr></thead>
+                                    <tbody>
+                                        @foreach (var j in identificadoresSinVincular)
+                                        {
+                                            <tr class="pmv-fila-alerta"><td>@j.Fecha.ToString("dd/MM/yyyy")</td><td>@j.EquipoCodigo</td><td class="pmv-identificador">@j.IdMarcador</td><td>@(j.DocumentoOperativoPendiente ?? "—") @if (j.DocumentoOperativoPendiente is not null) { <small>user.u · no registrado</small> }</td><td>@(j.MarcacionesDelDia.Count > 0 ? string.Join(", ", j.MarcacionesDelDia.Select(m => m.ToString("HH:mm"))) : "—")</td><td class="texto-secundario">@(j.Observacion ?? "—")</td></tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        }
+                    </div>
+                </details>
+            </div>
+        }
+    </section>
+
+    <section id="pmv-exportacion" class="pmv-seccion" aria-labelledby="pmv-exportacion-titulo">
+        <div class="pmv-seccion-cabecera">
+            <div><p class="pmv-paso">Paso 5</p><h2 id="pmv-exportacion-titulo">Exportación e historial</h2></div>
+            <p>Descarga los resultados en Excel y consulta las importaciones anteriores.</p>
+        </div>
+        <div class="pmv-exportacion">
+            <div>
+                <h3>Exportar el alcance consultado</h3>
+                @if (!tieneResultados)
+                {
+                    <p class="texto-secundario">Ejecute primero una consulta para habilitar la exportación del mismo alcance.</p>
+                }
+                else
+                {
+                    <p class="texto-secundario">@(esPlanta ? "Unidad completa" : "Equipo específico") · @Model.FechaInicio?.ToString("dd/MM/yyyy")–@Model.FechaFin?.ToString("dd/MM/yyyy") · @resultado!.Jornadas.Count jornada(s).</p>
+                    @if (resultado.AdvertenciaRangoExcesivo)
                     {
-                        <tr>
-                            <td>@h.FechaCarga.ToString("dd/MM/yyyy HH:mm")</td>
-                            <td>@h.NombreArchivo</td>
-                            <td>@h.EquipoDescripcion</td>
-                            <td>@h.FilasInsertadas</td>
-                            <td>@h.FilasRechazadas</td>
-                            <td>@h.CargadoPorUsuario</td>
-                        </tr>
+                        <div class="aviso aviso-alerta pmv-aviso" role="status">El rango consultado supera los 30 días recomendados. @if (resultado.RangoExcedeMaximoExportacion) { <strong>No se puede exportar: máximo 40 días.</strong> }</div>
                     }
-                </tbody>
-            </table>
+                    @if (!resultado.RangoExcedeMaximoExportacion && resultado.Jornadas.Count > 0)
+                    {
+                        if (esPlanta)
+                        {
+                            <a class="boton boton-primario" asp-action="ExportarPorPlanta" asp-route-plantaId="@Model.PlantaId" asp-route-fechaInicio="@Model.FechaInicio?.ToString("yyyy-MM-dd")" asp-route-fechaFin="@Model.FechaFin?.ToString("yyyy-MM-dd")">Exportar Excel de unidad</a>
+                        }
+                        else
+                        {
+                            <a class="boton boton-primario" asp-action="Exportar" asp-route-equipoId="@Model.EquipoId" asp-route-fechaInicio="@Model.FechaInicio?.ToString("yyyy-MM-dd")" asp-route-fechaFin="@Model.FechaFin?.ToString("yyyy-MM-dd")">Exportar Excel del equipo</a>
+                        }
+                    }
+                    else if (resultado.Jornadas.Count == 0)
+                    {
+                        <div class="pmv-estado-vacio pmv-estado-vacio-compacto">No hay jornadas disponibles para exportar.</div>
+                    }
+                }
+            </div>
+            <div class="pmv-contrato-excel" aria-label="Contenido del archivo Excel">
+                <strong>Contenido sin cambios</strong><ol><li>Marcaciones</li><li>No marcaron</li><li>Trazabilidad</li></ol>
+                <small>Se conserva el orden de columnas y el ID marcador duplicado al final.</small>
+            </div>
+        </div>
+
+        <div class="pmv-historial">
+            <h3>Historial de importaciones</h3>
+            @if (Model.Historial.Count == 0)
+            {
+                <div class="pmv-estado-vacio pmv-estado-vacio-compacto">No hay cargas provisionales registradas.</div>
+            }
+            else
+            {
+                <div class="tabla-contenedor pmv-tabla-contenedor">
+                    <table class="tabla pmv-tabla">
+                        <caption class="sr-only">Historial de importaciones provisionales</caption>
+                        <thead><tr><th>Fecha de carga</th><th>Archivo</th><th>Equipo</th><th>Leídas</th><th>Insertadas</th><th>Rechazadas</th><th>Resultado</th><th>Cargado por</th></tr></thead>
+                        <tbody>
+                            @foreach (var h in Model.Historial.OrderByDescending(h => h.FechaCarga))
+                            {
+                                <tr><td>@h.FechaCarga.ToString("dd/MM/yyyy HH:mm")</td><td class="pmv-archivo">@h.NombreArchivo</td><td>@h.EquipoDescripcion</td><td>@h.FilasLeidas</td><td>@h.FilasInsertadas</td><td>@h.FilasRechazadas</td><td>@if (h.FilasRechazadas > 0) { <span class="etiqueta pmv-etiqueta-alerta">Con rechazos registrados</span> } else { <span class="etiqueta etiqueta-puntual">Sin rechazos</span> }</td><td>@h.CargadoPorUsuario</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
         </div>
     </section>
+</div>
+
+@section Scripts {
+    <script src="~/js/marcaciones-provisionales.js" asp-append-version="true"></script>
 }

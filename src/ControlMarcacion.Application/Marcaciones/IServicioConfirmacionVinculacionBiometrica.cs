@@ -56,6 +56,13 @@ public sealed record ConfirmarVinculacionesBiometricasRequest(
     int Version,
     IReadOnlyList<long> Decisiones);
 
+public enum TipoOperacionVinculacionBiometrica
+{
+    NuevaAsignacion,
+    AmpliacionHistorica,
+    IdentificacionOperativaPendiente
+}
+
 public sealed record PropuestaDecisionBiometricaDto(
     long DecisionId,
     int IndiceRegistro,
@@ -68,7 +75,10 @@ public sealed record PropuestaDecisionBiometricaDto(
     DateOnly? FechaFin,
     string Resultado,
     string? Motivo,
-    IReadOnlyList<string> Diagnosticos);
+    IReadOnlyList<string> Diagnosticos,
+    DireccionConciliacionBiometrica Direccion = DireccionConciliacionBiometrica.DniHaciaPin,
+    int MarcacionesProvisionalesCoincidentes = 0,
+    TipoOperacionVinculacionBiometrica Operacion = TipoOperacionVinculacionBiometrica.NuevaAsignacion);
 
 public sealed record PropuestaConfirmacionBiometricaDto(
     Guid ConciliacionId,

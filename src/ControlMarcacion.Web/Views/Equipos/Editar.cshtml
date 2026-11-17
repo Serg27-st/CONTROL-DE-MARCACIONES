@@ -58,7 +58,7 @@
                 @if (Model.EstaEnUso)
                 {
                     @* Un select deshabilitado no se envía: sin esto, guardar dejaría la
-                       planta en 0 y el servidor rechazaría el formulario. *@
+                       unidad en 0 y el servidor rechazaría el formulario. *@
                     <input type="hidden" asp-for="Datos.PlantaId" />
                 }
             </div>

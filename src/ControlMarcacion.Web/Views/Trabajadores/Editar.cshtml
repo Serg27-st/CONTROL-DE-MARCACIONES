@@ -132,9 +132,10 @@
                 </select>
             </div>
 
-            @* "Unidad" es el nombre que usa GCA para lo que el sistema llama planta: son
-               lo mismo. Antes había además un campo de texto libre "Unidad" que ya no se
-               captura — dos formas de escribir el mismo dato solo consiguen que discrepen. *@
+            @* En la UI se dice "Unidad"; internamente la entidad sigue llamándose Planta
+               por compatibilidad. Antes había además un campo de texto libre "Unidad" que
+               ya no se captura — dos formas de escribir el mismo dato solo consiguen que
+               discrepen. *@
             <div class="campo">
                 <label asp-for="Datos.PlantaId">Unidad</label>
                 <select asp-for="Datos.PlantaId" id="PlantaId" class="select-buscable"
@@ -194,7 +195,7 @@
         <div class="rejilla">
             <div class="campo">
                 <label for="EquipoMarcadorId">Aparato marcador</label>
-                @* Un solo aparato en la planta: se preselecciona, no hay nada que elegir. *@
+                @* Un solo aparato en la unidad: se preselecciona, no hay nada que elegir. *@
                 <select asp-for="Datos.EquipoId" id="EquipoMarcadorId" class="select-buscable">
                     @if (Model.EquiposMarcador.Count != 1)
                     {

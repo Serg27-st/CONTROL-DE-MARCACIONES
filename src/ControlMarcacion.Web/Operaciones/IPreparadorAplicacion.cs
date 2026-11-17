@@ -12,14 +12,40 @@ internal interface IPreparadorAplicacion
     Task PrepararAsync(CancellationToken cancelacion);
 }
 
-internal sealed class PreparadorAplicacion(
+internal sealed partial class PreparadorAplicacion(
     MarcacionDbContext contexto,
     IServiceProvider servicios,
-    IConfiguration configuracion) : IPreparadorAplicacion
+    IConfiguration configuracion,
+    ILogger<PreparadorAplicacion> registro) : IPreparadorAplicacion
 {
+    /// <summary>
+    /// Clave de configuración que autoriza la aplicación automática de migraciones al
+    /// arrancar. Ausente o <c>false</c> → el arranque no migra y ningún dato persistido
+    /// cambia por el solo hecho de levantar la Web. Introducida en F2.1.1 tras detectar
+    /// que un <c>dotnet run</c> accidental aplicaba migraciones a la base real.
+    /// </summary>
+    internal const string ClaveAutoMigracion = "Operaciones:AplicarMigracionesAlArranque";
+
     public async Task PrepararAsync(CancellationToken cancelacion)
     {
-        await contexto.Database.MigrateAsync(cancelacion).ConfigureAwait(false);
+        if (configuracion.GetValue(ClaveAutoMigracion, defaultValue: false))
+        {
+            await contexto.Database.MigrateAsync(cancelacion).ConfigureAwait(false);
+        }
+        else
+        {
+            // Hay migraciones pendientes sin autorización: no se aplican, pero se registra
+            // para que el operador lo vea. Si la base no tiene esquema aún (instalador
+            // nuevo), es responsabilidad del operador correr la herramienta de migración
+            // explícita o habilitar la bandera para una primera instalación.
+            var pendientes = await contexto.Database.GetPendingMigrationsAsync(cancelacion)
+                .ConfigureAwait(false);
+
+            foreach (var migracion in pendientes)
+            {
+                MigracionPendienteSinAutorizacion(registro, migracion);
+            }
+        }
 
         var correo = configuracion["Seguridad:AdminCorreo"];
         var clave = configuracion["Seguridad:AdminClave"];
@@ -35,4 +61,11 @@ internal sealed class PreparadorAplicacion(
                 .ConfigureAwait(false);
         }
     }
+
+    [LoggerMessage(
+        EventId = 5000,
+        Level = LogLevel.Warning,
+        Message = "Migración pendiente sin autorización de auto-migración: {Migracion}. " +
+                  "Habilite Operaciones:AplicarMigracionesAlArranque o aplíquela manualmente.")]
+    private static partial void MigracionPendienteSinAutorizacion(ILogger registro, string migracion);
 }

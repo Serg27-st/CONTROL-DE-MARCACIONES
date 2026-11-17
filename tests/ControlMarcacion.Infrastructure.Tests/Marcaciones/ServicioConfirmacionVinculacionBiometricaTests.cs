@@ -213,6 +213,83 @@ public sealed class ServicioConfirmacionVinculacionBiometricaTests : IDisposable
     }
 
     [Fact]
+    public async Task Ampliacion_historica_crea_tramo_consecutivo_sin_modificar_original()
+    {
+        var inicioSolicitado = DateOnly.FromDateTime(DateTime.Today).AddDays(-30);
+        var inicioActual = DateOnly.FromDateTime(DateTime.Today);
+        var trabajador = await TrabajadorAsync("12345678", inicioSolicitado.AddDays(-10));
+        await AsignarAsync(trabajador.Id, EquipoId, "10", inicioActual, null);
+        var original = await contexto.AsignacionesMarcador.AsNoTracking().SingleAsync();
+
+        var propuesta = await PrepararAsync(
+            "10", "12345678", inicioSolicitado, evidenciaDocumental: false);
+
+        var decision = propuesta.Decisiones.Single();
+        decision.Resultado.ShouldBe("Pendiente");
+        decision.Operacion.ShouldBe(TipoOperacionVinculacionBiometrica.AmpliacionHistorica);
+        decision.FechaFin.ShouldBe(inicioActual.AddDays(-1));
+        var resultado = await ConfirmarAsync(propuesta);
+        resultado.Resultados.Single().Resultado.ShouldBe("AmpliacionHistoricaCreada");
+        var tramos = await contexto.AsignacionesMarcador.AsNoTracking()
+            .OrderBy(a => a.FechaInicio).ToArrayAsync();
+        tramos.Length.ShouldBe(2);
+        tramos[0].FechaInicio.ShouldBe(inicioSolicitado);
+        tramos[0].FechaFin.ShouldBe(inicioActual.AddDays(-1));
+        tramos[1].Id.ShouldBe(original.Id);
+        tramos[1].FechaInicio.ShouldBe(inicioActual);
+        tramos[1].FechaFin.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task Ampliacion_historica_repetida_devuelve_ya_ampliada()
+    {
+        var inicioSolicitado = DateOnly.FromDateTime(DateTime.Today).AddDays(-30);
+        var inicioActual = DateOnly.FromDateTime(DateTime.Today);
+        var trabajador = await TrabajadorAsync("12345678", inicioSolicitado.AddDays(-10));
+        await AsignarAsync(trabajador.Id, EquipoId, "10", inicioActual, null);
+        await ConfirmarAsync(await PrepararAsync(
+            "10", "12345678", inicioSolicitado, evidenciaDocumental: false));
+
+        var repetida = await PrepararAsync(
+            "10", "12345678", inicioSolicitado, evidenciaDocumental: false);
+
+        repetida.Decisiones.Single().Resultado.ShouldBe("YaAmpliadaHistoricamente");
+        (await contexto.AsignacionesMarcador.CountAsync()).ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task Ampliacion_historica_rechaza_conflicto_en_historial()
+    {
+        var inicioSolicitado = DateOnly.FromDateTime(DateTime.Today).AddDays(-30);
+        var inicioActual = DateOnly.FromDateTime(DateTime.Today);
+        var trabajador = await TrabajadorAsync("12345678", inicioSolicitado.AddDays(-10));
+        await AsignarAsync(trabajador.Id, EquipoOtroId, "20", inicioSolicitado.AddDays(5), inicioSolicitado.AddDays(10));
+        await AsignarAsync(trabajador.Id, EquipoId, "10", inicioActual, null);
+
+        var propuesta = await PrepararAsync(
+            "10", "12345678", inicioSolicitado, evidenciaDocumental: false);
+
+        propuesta.Decisiones.Single().Resultado.ShouldBe("ConflictoVigencia");
+    }
+
+    [Fact]
+    public async Task Ampliacion_historica_exige_fin_consecutivo_y_vigencia_laboral()
+    {
+        var inicioSolicitado = DateOnly.FromDateTime(DateTime.Today).AddDays(-30);
+        var inicioActual = DateOnly.FromDateTime(DateTime.Today);
+        var trabajador = await TrabajadorAsync("12345678", inicioSolicitado.AddDays(5));
+        await AsignarAsync(trabajador.Id, EquipoId, "10", inicioActual, null);
+
+        var noConsecutiva = await PrepararAsync(
+            "10", "12345678", inicioSolicitado, inicioActual.AddDays(-2), evidenciaDocumental: false);
+        var sinVigencia = await PrepararAsync(
+            "10", "12345678", inicioSolicitado, evidenciaDocumental: false);
+
+        noConsecutiva.Decisiones.Single().Resultado.ShouldBe("RevisionManual");
+        sinVigencia.Decisiones.Single().Resultado.ShouldBe("RevisionManual");
+    }
+
+    [Fact]
     public async Task Pin_largo_operativo_se_conserva_sin_transformacion()
     {
         await TrabajadorAsync("12345678");
@@ -435,6 +512,71 @@ public sealed class ServicioConfirmacionVinculacionBiometricaTests : IDisposable
             .ShouldBe("12345678");
     }
 
+    [Fact]
+    public async Task Useru_sin_trabajador_guarda_dni_operativo_pendiente_y_lo_muestra_en_pmv()
+    {
+        await AgregarMarcacionProvisionalAsync(EquipoId, "0015", FechaFutura);
+        var tareos = await contexto.TareosDiarios.CountAsync();
+
+        var propuesta = await PrepararAsync("0015", "12345678", evidenciaDocumental: false);
+
+        var decision = propuesta.Decisiones.Single();
+        decision.Resultado.ShouldBe("Pendiente");
+        decision.Direccion.ShouldBe(DireccionConciliacionBiometrica.PinHaciaDniPendiente);
+        decision.MarcacionesProvisionalesCoincidentes.ShouldBe(1);
+        var resultado = await ConfirmarAsync(propuesta);
+        resultado.Resultados.Single().Resultado.ShouldBe("IdentificacionPendienteCreada");
+        (await contexto.Trabajadores.CountAsync()).ShouldBe(0);
+        (await contexto.AsignacionesMarcador.CountAsync()).ShouldBe(0);
+        (await contexto.TareosDiarios.CountAsync()).ShouldBe(tareos);
+
+        var pmv = new ServicioConsultaMarcacionProvisional(contexto, new AlcanceDePlantas(1));
+        var jornada = (await pmv.ConsultarAsync(EquipoId, FechaFutura, FechaFutura)).Jornadas.Single();
+        jornada.TrabajadorId.ShouldBeNull();
+        jornada.NumeroDocumento.ShouldBeNull();
+        jornada.DocumentoOperativoPendiente.ShouldBe("12345678");
+    }
+
+    [Fact]
+    public async Task Cargas_repetidas_no_duplican_identificacion_operativa_pendiente()
+    {
+        await AgregarMarcacionProvisionalAsync(EquipoId, "15", FechaFutura);
+        await ConfirmarAsync(await PrepararAsync("15", "12345678", evidenciaDocumental: false));
+
+        var repetida = await PrepararAsync("15", "12345678", evidenciaDocumental: false);
+        var resultado = await ConfirmarAsync(repetida);
+
+        resultado.Resultados.Single().Resultado.ShouldBe("IdentificacionPendienteCreada");
+        (await contexto.IdentificacionesOperativasBiometricas.CountAsync()).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task Pmv_de_otro_equipo_no_habilita_identificacion_pendiente()
+    {
+        await AgregarMarcacionProvisionalAsync(EquipoOtroId, "15", FechaFutura);
+
+        var propuesta = await PrepararAsync("15", "12345678", evidenciaDocumental: false);
+
+        propuesta.Decisiones.Single().Resultado.ShouldBe("RevisionManual");
+        propuesta.Decisiones.Single().MarcacionesProvisionalesCoincidentes.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Alta_posterior_concilia_identificacion_pendiente_mediante_flujo_existente()
+    {
+        await AgregarMarcacionProvisionalAsync(EquipoId, "15", FechaFutura);
+        await ConfirmarAsync(await PrepararAsync("15", "12345678", evidenciaDocumental: false));
+        var trabajador = await TrabajadorAsync("12345678");
+
+        var propuesta = await PrepararAsync("15", "12345678", evidenciaDocumental: false);
+        await ConfirmarAsync(propuesta);
+
+        var pendiente = await contexto.IdentificacionesOperativasBiometricas.AsNoTracking().SingleAsync();
+        pendiente.Estado.ShouldBe(EstadoIdentificacionOperativaBiometrica.Conciliada);
+        pendiente.TrabajadorId.ShouldBe(trabajador.Id);
+        pendiente.AsignacionMarcadorId.ShouldNotBeNull();
+    }
+
     public void Dispose()
     {
         contexto.Dispose();
@@ -548,6 +690,30 @@ public sealed class ServicioConfirmacionVinculacionBiometricaTests : IDisposable
             IdMarcador = pin,
             FechaInicio = inicio,
             FechaFin = fin
+        });
+        await contexto.SaveChangesAsync();
+    }
+
+    private async Task AgregarMarcacionProvisionalAsync(long equipoId, string pin, DateOnly fecha)
+    {
+        var importacion = new ImportacionProvisional
+        {
+            NombreArchivo = "useru-bidireccional.dat",
+            EquipoId = equipoId,
+            HashContenido = new string('B', 64),
+            FechaCarga = DateTime.Now,
+            CargadoPorUsuario = "prueba",
+            FilasLeidas = 1,
+            FilasInsertadas = 1
+        };
+        contexto.ImportacionesProvisionales.Add(importacion);
+        await contexto.SaveChangesAsync();
+        contexto.MarcacionesProvisionales.Add(new MarcacionProvisional
+        {
+            EquipoId = equipoId,
+            IdMarcador = pin,
+            FechaHora = fecha.ToDateTime(new TimeOnly(8, 0)),
+            ImportacionProvisionalId = importacion.Id
         });
         await contexto.SaveChangesAsync();
     }

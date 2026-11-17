@@ -110,11 +110,14 @@ private static readonly DateTime Origen = new(2026, 1, 1, 0, 0, 0, DateTimeKind.
         // columna UNIDAD con la que llega cada trabajador en la carga masiva. INTRACAN/FEM
         // es la antigua "Planta 20 mil" —todo su personal marca en el aparato de 20 mil—,
         // y "PLANTA 1" es la antigua "Planta 01". Los códigos no cambian.
+        // Códigos oficiales de Intradevco (confirmados por GCA): un único identificador por
+        // unidad, sin alias interno aparte. Los PlantaId se conservan para no romper claves
+        // foráneas históricas. Planta 4 pasó a llamarse Planta Tumi (antes Sulfonación).
         modelBuilder.Entity<Planta>().HasData(
-            new Planta { Id = 1, EmpresaId = 1, Codigo = "DET", Nombre = "PLANTA DETERGENTES LURÍN", Activo = true, CreadoEn = Origen },
-            new Planta { Id = 2, EmpresaId = 1, Codigo = "P20M", Nombre = "PLANTA INTRACAN/FEM", Activo = true, CreadoEn = Origen },
-            new Planta { Id = 3, EmpresaId = 2, Codigo = "P01", Nombre = "PLANTA 1", Activo = true, CreadoEn = Origen },
-            new Planta { Id = 4, EmpresaId = 2, Codigo = "SULF", Nombre = "Planta Sulfonación", Activo = true, CreadoEn = Origen });
+            new Planta { Id = 1, EmpresaId = 1, Codigo = "013", Nombre = "PLANTA DETERGENTES LURÍN", Activo = true, CreadoEn = Origen },
+            new Planta { Id = 2, EmpresaId = 1, Codigo = "010", Nombre = "PLANTA INTRACAN/FEM", Activo = true, CreadoEn = Origen },
+            new Planta { Id = 3, EmpresaId = 2, Codigo = "027", Nombre = "PLANTA 1", Activo = true, CreadoEn = Origen },
+            new Planta { Id = 4, EmpresaId = 2, Codigo = "025", Nombre = "Planta Tumi", Activo = true, CreadoEn = Origen });
 
         // ⚠️ PROVISIONAL: GCA aún no entregó la estructura real de áreas, secciones y
         // puestos de cada planta. Se siembra un mínimo genérico para que la ficha de
@@ -485,6 +488,19 @@ private static readonly DateTime Origen = new(2026, 1, 1, 0, 0, 0, DateTimeKind.
         // siembran las cinco aquí y no solo en la migración: las pruebas crean la base con
         // EnsureCreated, que no ejecuta migraciones.
         SembrarVersionesDeTurno(modelBuilder, AnticipacionEntrada, AnticipacionSalida);
+
+        // Aparatos ZKTeco físicos. Un equipo por unidad, salvo Planta 1 (027) que tiene dos
+        // —uno para apellidos A–L y otro para M–Z, ambos numerados 1..100—. Serie vacía a
+        // propósito: la aprende del primer archivo cargado (ServicioImportacion.VerificarOrigenAsync
+        // → RegistrarSerieAsync); tipearla a mano es propenso a error y aquí no hay acceso
+        // físico a los aparatos. Ids ≥ 10 para no chocar con el EQ-MIG (Id=1) que creó
+        // la migración `EquipoMarcadorComoIdentidad` en instalaciones existentes.
+        modelBuilder.Entity<EquipoMarcador>().HasData(
+            new EquipoMarcador { Id = 10, Codigo = "INTRACAN-01",   Nombre = "Intracan / 20 mil",      PlantaId = 2, Activo = true, CreadoEn = Origen },
+            new EquipoMarcador { Id = 11, Codigo = "DETERGENTES-01",Nombre = "Detergentes Lurín",      PlantaId = 1, Activo = true, CreadoEn = Origen },
+            new EquipoMarcador { Id = 12, Codigo = "TUMI-01",       Nombre = "Tumi",                   PlantaId = 4, Activo = true, CreadoEn = Origen },
+            new EquipoMarcador { Id = 13, Codigo = "PLANTA1-AL",    Nombre = "Planta 1 — Apellidos A-L", PlantaId = 3, Activo = true, CreadoEn = Origen },
+            new EquipoMarcador { Id = 14, Codigo = "PLANTA1-MZ",    Nombre = "Planta 1 — Apellidos M-Z", PlantaId = 3, Activo = true, CreadoEn = Origen });
     }
 
     private static void SembrarVersionesDeTurno(

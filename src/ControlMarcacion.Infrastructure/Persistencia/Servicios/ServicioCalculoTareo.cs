@@ -342,6 +342,23 @@ internal sealed partial class ServicioCalculoTareo(
             .GroupBy(j => j.TrabajadorId)
             .ToDictionary(g => g.Key, g => g.ToDictionary(j => j.Fecha));
 
+        // F2.1.2: ajustes manuales de refrigerio aprobados en el periodo. Se consultan
+        // aparte de las justificaciones porque viven en su propia tabla (índice único
+        // independiente) y pueden coexistir con una justificación del mismo día. Los que
+        // requieren revisión no se aplican: el motor los salta y queda a un coordinador
+        // reaprobarlos tras un cambio de marcaciones/programación.
+        var ajustesRefrigerio = await contexto.AjustesRefrigerio
+            .Where(a => a.PeriodoId == periodo.Id
+                && ids.Contains(a.TrabajadorId)
+                && a.Estado == EstadoAjusteRefrigerio.Aprobado)
+            .ToListAsync(cancelacion)
+            .ConfigureAwait(false);
+
+        var ajustesPorTrabajador = ajustesRefrigerio
+            .Where(a => !a.RequiereRevision)
+            .GroupBy(a => a.TrabajadorId)
+            .ToDictionary(g => g.Key, g => g.ToDictionary(a => a.Fecha));
+
         var creados = 0;
         var actualizados = 0;
         var porEstado = new Dictionary<EstadoTareo, int>();
@@ -458,7 +475,11 @@ internal sealed partial class ServicioCalculoTareo(
                     Justificacion = contextoLaboral is null
                         ? null
                         : ResolverJustificacion(
-                            justificacionesPorTrabajador, tiposAusencia, trabajador.Id, fecha)
+                            justificacionesPorTrabajador, tiposAusencia, trabajador.Id, fecha),
+                    AjusteRefrigerioMinutos = contextoLaboral is null
+                        ? null
+                        : ResolverAjusteConRevision(
+                            ajustesPorTrabajador, trabajador.Id, fecha, deLaJornada, turno?.Id)
                 };
 
                 var resultado = CalculadoraTareo.Calcular(entrada);
@@ -1289,6 +1310,36 @@ internal sealed partial class ServicioCalculoTareo(
     /// terminaba con la jornada ordinaria plana. En un turno de doce horas eso borraba
     /// cuatro horas de jornada y todo el sobretiempo del día.</para>
     /// </remarks>
+    /// <summary>
+    /// Resuelve el ajuste de refrigerio del día y detecta staleness: si las marcaciones o
+    /// el turno vigente actual difieren del snapshot capturado al aprobar, marca el ajuste
+    /// <c>RequiereRevision</c> y no lo aplica. Un coordinador debe reaprobarlo.
+    /// </summary>
+    private static int? ResolverAjusteConRevision(
+        Dictionary<long, Dictionary<DateOnly, AjusteRefrigerio>> porTrabajador,
+        long trabajadorId, DateOnly fecha,
+        IReadOnlyList<MarcaAtribuida> marcas, long? turnoActualId)
+    {
+        if (!porTrabajador.TryGetValue(trabajadorId, out var porFecha)
+            || !porFecha.TryGetValue(fecha, out var ajuste))
+        {
+            return null;
+        }
+
+        var entradaActual = marcas.Count >= 2 ? marcas[0].FechaHora : (DateTime?)null;
+        var salidaActual = marcas.Count >= 2 ? marcas[^1].FechaHora : (DateTime?)null;
+
+        if (ajuste.EntradaRealAlAprobar != entradaActual
+            || ajuste.SalidaRealAlAprobar != salidaActual
+            || ajuste.TurnoIdAlAprobar != turnoActualId)
+        {
+            ajuste.RequiereRevision = true;
+            return null;
+        }
+
+        return ajuste.MinutosDescuentoCorregido;
+    }
+
     private static JustificacionAplicable? ResolverJustificacion(
         Dictionary<long, Dictionary<DateOnly, JustificacionResuelta>> porTrabajador,
         IReadOnlyDictionary<long, TipoAusenciaResuelto> tiposAusencia,

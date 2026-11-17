@@ -1,0 +1,134 @@
+@using ControlMarcacion.Application.Asistencia
+@using ControlMarcacion.Application.Catalogos
+@using ControlMarcacion.Domain.Asistencia
+@model IReadOnlyList<AjusteRefrigerioListaDto>
+@{
+    ViewData["Title"] = "Ajustes de refrigerio";
+    var periodos = (IReadOnlyList<PeriodoListaDto>)ViewBag.Periodos;
+    var periodoId = (long)ViewBag.PeriodoId;
+    var puedeResolver = (bool)ViewBag.PuedeResolver;
+}
+
+<div class="titulo-pagina">
+    <h1>Ajustes de refrigerio</h1>
+</div>
+
+<div class="tarjeta">
+    <p class="subtitulo">
+        Corrección autorizada del descuento automático de refrigerio por trabajador y fecha.
+        El motor sustituye el descuento por el valor corregido; nunca lo suma. Un cambio
+        posterior de marcaciones o de turno obliga a reaprobar el ajuste.
+    </p>
+
+    <form method="get" asp-action="Index" class="barra-filtros">
+        <div class="campo">
+            <label for="periodoId">Periodo</label>
+            <select id="periodoId" name="periodoId" onchange="this.form.submit()">
+                @foreach (var p in periodos)
+                {
+                    <option value="@p.Id" selected="@(periodoId == p.Id)">@p.Nombre</option>
+                }
+            </select>
+        </div>
+    </form>
+</div>
+
+<div class="tarjeta">
+    @if (Model.Count == 0)
+    {
+        <div class="sin-resultados">No hay ajustes registrados en este periodo.</div>
+    }
+    else
+    {
+        <table class="tabla">
+            <thead>
+            <tr>
+                <th>Fecha</th>
+                <th>Trabajador</th>
+                <th class="col-numero">Automático</th>
+                <th class="col-numero">Corregido</th>
+                <th>Motivo</th>
+                <th>Estado</th>
+                <th>Registrado</th>
+                <th>Resuelto</th>
+                <th></th>
+            </tr>
+            </thead>
+            <tbody>
+            @foreach (var a in Model)
+            {
+                <tr>
+                    <td>@a.Fecha.ToString("dd/MM/yyyy")</td>
+                    <td>@a.Trabajador</td>
+                    <td class="col-numero">@(a.MinutosDescuentoAutomatico?.ToString() ?? "—")</td>
+                    <td class="col-numero"><strong>@a.MinutosDescuentoCorregido</strong></td>
+                    <td><small class="texto-suave">@a.Motivo</small></td>
+                    <td>
+                        <span class="etiqueta">@a.Estado</span>
+                        @if (a.RequiereRevision)
+                        {
+                            <br/>
+                            <span class="etiqueta etiqueta-incompleto">Requiere revisión</span>
+                        }
+                    </td>
+                    <td>
+                        @a.RegistradoPorUsuario
+                        <br/><small class="texto-suave">@a.RegistradoEn.ToString("dd/MM HH:mm")</small>
+                    </td>
+                    <td>
+                        @if (a.ResueltaPorUsuario is not null)
+                        {
+                            @a.ResueltaPorUsuario
+                            <br/>
+                            <small class="texto-suave">@a.ResueltaEn?.ToString("dd/MM HH:mm")</small>
+                            @if (!string.IsNullOrWhiteSpace(a.MotivoResolucion))
+                            {
+                                <br/><small class="texto-suave">@a.MotivoResolucion</small>
+                            }
+                        }
+                        else
+                        {
+                            <span class="texto-suave">—</span>
+                        }
+                    </td>
+                    <td>
+                        @if (a.Estado == EstadoAjusteRefrigerio.Solicitado && puedeResolver)
+                        {
+                            <form method="post" asp-action="Resolver" class="en-linea"
+                                  onsubmit="return confirm('¿Aprobar el ajuste del @a.Fecha.ToString("dd/MM") para @a.Trabajador?');">
+                                @Html.AntiForgeryToken()
+                                <input type="hidden" name="id" value="@a.Id"/>
+                                <input type="hidden" name="periodoId" value="@periodoId"/>
+                                <input type="hidden" name="aprueba" value="true"/>
+                                <button type="submit" class="boton boton-primario boton-chico">Aprobar</button>
+                            </form>
+                            <details class="en-linea">
+                                <summary class="boton boton-secundario boton-chico">Rechazar</summary>
+                                <form method="post" asp-action="Resolver">
+                                    @Html.AntiForgeryToken()
+                                    <input type="hidden" name="id" value="@a.Id"/>
+                                    <input type="hidden" name="periodoId" value="@periodoId"/>
+                                    <input type="hidden" name="aprueba" value="false"/>
+                                    <input name="motivo" required minlength="5" maxlength="500"
+                                           placeholder="Motivo del rechazo"/>
+                                    <button type="submit" class="boton boton-secundario boton-chico">Confirmar</button>
+                                </form>
+                            </details>
+                        }
+                        @if (a.Estado == EstadoAjusteRefrigerio.Solicitado)
+                        {
+                            <form method="post" asp-action="Cancelar" class="en-linea"
+                                  onsubmit="return confirm('¿Retirar este ajuste?');">
+                                @Html.AntiForgeryToken()
+                                <input type="hidden" name="id" value="@a.Id"/>
+                                <input type="hidden" name="periodoId" value="@periodoId"/>
+                                <button type="submit" class="boton boton-secundario boton-chico">Retirar</button>
+                            </form>
+                        }
+                    </td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    }
+</div>

@@ -57,6 +57,15 @@ public class VersionTurno : EntidadBase, IVigenciaPorFecha
 
     public int MinutosRefrigerio { get; set; }
 
+    /// <summary>Ver <see cref="Turno.HoraInicioRefrigerio"/>.</summary>
+    public TimeOnly? HoraInicioRefrigerio { get; set; }
+
+    /// <summary>Ver <see cref="Turno.HoraFinRefrigerio"/>.</summary>
+    public TimeOnly? HoraFinRefrigerio { get; set; }
+
+    /// <summary>Ver <see cref="Turno.UmbralSalidaRefrigerio"/>.</summary>
+    public TimeOnly? UmbralSalidaRefrigerio { get; set; }
+
     public int MinutosTolerancia { get; set; }
 
     public int MinutosAnticipacionEntrada { get; set; }
@@ -102,6 +111,9 @@ public class VersionTurno : EntidadBase, IVigenciaPorFecha
             HoraInicio = HoraInicio,
             HoraFin = HoraFin,
             MinutosRefrigerio = MinutosRefrigerio,
+            HoraInicioRefrigerio = HoraInicioRefrigerio,
+            HoraFinRefrigerio = HoraFinRefrigerio,
+            UmbralSalidaRefrigerio = UmbralSalidaRefrigerio,
             MinutosTolerancia = MinutosTolerancia,
             MinutosAnticipacionEntrada = MinutosAnticipacionEntrada,
             MinutosAnticipacionSalida = MinutosAnticipacionSalida,
@@ -127,6 +139,9 @@ public class VersionTurno : EntidadBase, IVigenciaPorFecha
         return HoraInicio == turno.HoraInicio
                && HoraFin == turno.HoraFin
                && MinutosRefrigerio == turno.MinutosRefrigerio
+               && HoraInicioRefrigerio == turno.HoraInicioRefrigerio
+               && HoraFinRefrigerio == turno.HoraFinRefrigerio
+               && UmbralSalidaRefrigerio == turno.UmbralSalidaRefrigerio
                && MinutosTolerancia == turno.MinutosTolerancia
                && MinutosAnticipacionEntrada == turno.MinutosAnticipacionEntrada
                && MinutosAnticipacionSalida == turno.MinutosAnticipacionSalida
@@ -166,6 +181,9 @@ public class VersionTurno : EntidadBase, IVigenciaPorFecha
         HoraInicio = turno.HoraInicio;
         HoraFin = turno.HoraFin;
         MinutosRefrigerio = turno.MinutosRefrigerio;
+        HoraInicioRefrigerio = turno.HoraInicioRefrigerio;
+        HoraFinRefrigerio = turno.HoraFinRefrigerio;
+        UmbralSalidaRefrigerio = turno.UmbralSalidaRefrigerio;
         MinutosTolerancia = turno.MinutosTolerancia;
         MinutosAnticipacionEntrada = turno.MinutosAnticipacionEntrada;
         MinutosAnticipacionSalida = turno.MinutosAnticipacionSalida;

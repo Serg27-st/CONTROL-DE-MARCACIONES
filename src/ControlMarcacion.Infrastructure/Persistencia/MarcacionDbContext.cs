@@ -71,6 +71,7 @@ public class MarcacionDbContext(DbContextOptions<MarcacionDbContext> options)
     public DbSet<ErrorImportacion> ErroresImportacion => Set<ErrorImportacion>();
     public DbSet<ConciliacionBiometrica> ConciliacionesBiometricas => Set<ConciliacionBiometrica>();
     public DbSet<DecisionVinculacionBiometrica> DecisionesVinculacionBiometrica => Set<DecisionVinculacionBiometrica>();
+    public DbSet<IdentificacionOperativaBiometrica> IdentificacionesOperativasBiometricas => Set<IdentificacionOperativaBiometrica>();
 
     // Solicitudes y justificaciones
     public DbSet<SolicitudAusencia> SolicitudesAusencia => Set<SolicitudAusencia>();
@@ -79,6 +80,7 @@ public class MarcacionDbContext(DbContextOptions<MarcacionDbContext> options)
 
     // Asistencia y normativa
     public DbSet<TareoDiario> TareosDiarios => Set<TareoDiario>();
+    public DbSet<AjusteRefrigerio> AjustesRefrigerio => Set<AjusteRefrigerio>();
     public DbSet<DescansoSustitutorio> DescansosSustitutorios => Set<DescansoSustitutorio>();
     public DbSet<TasaSobretasa> TasasSobretasa => Set<TasaSobretasa>();
     public DbSet<ParametroLegal> ParametrosLegales => Set<ParametroLegal>();

@@ -1,4 +1,5 @@
 using System.Globalization;
+using ControlMarcacion.Application.Personal.Dto;
 using ControlMarcacion.Domain.Comun;
 using ControlMarcacion.Infrastructure.Persistencia;
 using Microsoft.EntityFrameworkCore;
@@ -59,6 +60,19 @@ internal sealed class CatalogosResueltos
     /// </remarks>
     private readonly List<EquipoCatalogo> _equipos;
     private readonly List<MarcadorCatalogo> _marcadores;
+
+    /// <summary>
+    /// Mapa (empresaId, clave de la unidad en Excel normalizada) → plantaId elegida por
+    /// el usuario en el aviso de error. Vacío en la carga normal.
+    /// </summary>
+    private Dictionary<(long EmpresaId, string ClaveExcel), long>? _overridesUnidad;
+
+    /// <summary>
+    /// Mapa (plantaId del equipo elegido, clave del equipo en Excel normalizada) →
+    /// equipoId. La plantaId es la del equipo del catálogo, no la del contexto declarado:
+    /// una corrección que mandaría marcaciones a la planta equivocada no se aplica.
+    /// </summary>
+    private Dictionary<(long PlantaId, string ClaveExcel), long>? _overridesEquipo;
 
     private CatalogosResueltos(
         Dictionary<string, long> tiposDocumento,
@@ -292,29 +306,175 @@ internal sealed class CatalogosResueltos
     /// cliente dentro del nombre de la planta confundiría dos dimensiones que el modelo
     /// tiene separadas, y rompería el día que GCA atienda a un segundo cliente.
     /// </remarks>
+    /// <summary>
+    /// Alias confirmados por GCA que apuntan a una unidad existente por su <c>Codigo</c>
+    /// interno. Resuelven nombres que el padrón escribe distinto de los del catálogo sin
+    /// crear filas nuevas: Planta Tumi (razón comercial) y Planta Sulfonación (nombre
+    /// histórico) son hoy el mismo aparato (código interno <c>SULF</c>, código externo
+    /// <c>025</c>). La comparación es por clave normalizada (sin tildes ni mayúsculas).
+    /// </summary>
+    /// <remarks>
+    /// ⚠️ Lista cerrada a propósito. Los alias de equipos nuevos se agregan con una
+    /// migración revisable, no se aprenden en memoria: un alias incorrecto cruzaría tareos
+    /// de personas reales en la próxima importación. Para persistir alias por empresa y
+    /// autor hace falta una tabla <c>alias_unidad</c> (ver reporte de esta etapa); mientras
+    /// no se cree, el conjunto vive en código.
+    /// </remarks>
+    internal static readonly IReadOnlyDictionary<string, string> AliasesUnidad =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            // 025 — Planta Tumi (antes Sulfonación).
+            [ClaveUnidad("PLANTA TUMI")] = "025",
+            [ClaveUnidad("PLANTA TUMI LURÍN")] = "025",
+            [ClaveUnidad("TUMI")] = "025",
+            [ClaveUnidad("PLANTA SULFONACIÓN")] = "025",
+            [ClaveUnidad("SULFONACIÓN")] = "025",
+            // 010 — Planta Intracan / 20 mil.
+            [ClaveUnidad("PLANTA INTRACAN")] = "010",
+            [ClaveUnidad("INTRACAN")] = "010",
+            [ClaveUnidad("PLANTA 20 MIL")] = "010",
+            // 013 — Planta Detergentes.
+            [ClaveUnidad("PLANTA DETERGENTES")] = "013",
+            [ClaveUnidad("DETERGENTES")] = "013",
+        };
+
+    /// <summary>
+    /// Alias explícitos de los cinco equipos ZKTeco oficiales. Reconoce las variantes que
+    /// los padrones de GCA escriben sin atarse a la grafía exacta del catálogo. La
+    /// resolución sigue filtrando por <c>PlantaId == unidad del trabajador</c>, así que
+    /// «A-L» solo puede atar al equipo PLANTA1-AL de la Unidad 027 — nunca por apellido.
+    /// </summary>
+    /// <remarks>
+    /// Lista cerrada: agregar un alias es un cambio revisable en código, no un
+    /// aprendizaje automático. La clave se compara con <see cref="ClaveUnidad"/> (insensible
+    /// a tildes, mayúsculas y espacios) y el valor es el <c>Codigo</c> oficial del equipo.
+    /// </remarks>
+    internal static readonly IReadOnlyDictionary<string, string> AliasesEquipo =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            // Unidad 010 — Planta Intracan / 20 mil (un solo equipo).
+            [ClaveUnidad("INTRACAN")] = "INTRACAN-01",
+            [ClaveUnidad("INTRACAN 01")] = "INTRACAN-01",
+            [ClaveUnidad("20 MIL")] = "INTRACAN-01",
+            [ClaveUnidad("PLANTA 20 MIL")] = "INTRACAN-01",
+            // Unidad 013 — Planta Detergentes (un solo equipo).
+            [ClaveUnidad("DETERGENTES")] = "DETERGENTES-01",
+            [ClaveUnidad("DETERGENTES 01")] = "DETERGENTES-01",
+            [ClaveUnidad("DETERGENTES LURÍN")] = "DETERGENTES-01",
+            // Unidad 025 — Planta Tumi (antes Sulfonación; un solo equipo).
+            [ClaveUnidad("TUMI")] = "TUMI-01",
+            [ClaveUnidad("TUMI 01")] = "TUMI-01",
+            [ClaveUnidad("SULFONACIÓN")] = "TUMI-01",
+            [ClaveUnidad("SULF")] = "TUMI-01",
+            // Unidad 027 — Planta 1 (dos equipos, exige referencia inequívoca al tramo).
+            [ClaveUnidad("A-L")] = "PLANTA1-AL",
+            [ClaveUnidad("AL")] = "PLANTA1-AL",
+            [ClaveUnidad("APELLIDOS A-L")] = "PLANTA1-AL",
+            [ClaveUnidad("PLANTA 1 A-L")] = "PLANTA1-AL",
+            [ClaveUnidad("M-Z")] = "PLANTA1-MZ",
+            [ClaveUnidad("MZ")] = "PLANTA1-MZ",
+            [ClaveUnidad("APELLIDOS M-Z")] = "PLANTA1-MZ",
+            [ClaveUnidad("PLANTA 1 M-Z")] = "PLANTA1-MZ",
+        };
+
+    /// <summary>
+    /// Clave para comparar nombres/códigos/alias de unidad: insensible a tildes, mayúsculas
+    /// y espacios en exceso. A diferencia de <see cref="CargaMasivaTrabajadores.NormalizarCatalogo"/>
+    /// (que conserva tildes para la identidad canónica del catálogo), aquí las descarta
+    /// porque los padrones de GCA escriben indistintamente «Sulfonación» y «Sulfonacion», y
+    /// rechazar por acento era el defecto que tapan las pruebas CATDYN_alias_03.
+    /// </summary>
+    private static string ClaveUnidad(string? valor) =>
+        CargaMasivaTrabajadores.Normalizar(valor).ToUpperInvariant();
+
+    private List<PlantaCatalogo> CandidatosPorClave(string clave, long empresaId) =>
+        _plantas
+            .Where(p => p.EmpresaId == empresaId)
+            .Where(p => ClaveUnidad(p.Codigo) == clave
+                || ClaveUnidad(p.Nombre) == clave
+                || (AliasesUnidad.TryGetValue(clave, out var codigoAlias)
+                    && ClaveUnidad(p.Codigo) == ClaveUnidad(codigoAlias)))
+            .DistinctBy(p => p.Id)
+            .ToList();
+
+    /// <summary>
+    /// Aplica las correcciones elegidas por el usuario en el aviso de error. Idempotente:
+    /// se puede llamar de nuevo con otro conjunto en la siguiente previsualización.
+    /// </summary>
+    /// <remarks>
+    /// Para la unidad, el contexto es la empresa escrita en la fila; para el equipo, el
+    /// plantaId se toma del equipo elegido (no del contexto declarado) para que una
+    /// corrección cruzada —A-L en una fila de Detergentes— no aplique y la fila siga
+    /// bloqueada en lugar de atribuirse en silencio al aparato equivocado.
+    /// </remarks>
+    public void AplicarCorrecciones(CorreccionesCargaMasiva? correcciones)
+    {
+        if (correcciones is null || !correcciones.TieneCorrecciones)
+        {
+            _overridesUnidad = null;
+            _overridesEquipo = null;
+            return;
+        }
+
+        var unidades = new Dictionary<(long, string), long>();
+        foreach (var c in correcciones.Unidades)
+        {
+            if (!_empresas.TryGetValue(c.Contexto.Trim(), out var empresaId))
+            {
+                var par = _empresas.FirstOrDefault(kv =>
+                    CargaMasivaTrabajadores.NormalizarCatalogo(kv.Key)
+                        == CargaMasivaTrabajadores.NormalizarCatalogo(c.Contexto));
+                if (par.Key is null)
+                {
+                    continue;
+                }
+
+                empresaId = par.Value;
+            }
+
+            if (_plantas.Any(p => p.Id == c.UnidadId && p.EmpresaId == empresaId))
+            {
+                unidades[(empresaId, ClaveUnidad(c.Clave))] = c.UnidadId;
+            }
+        }
+
+        var equipos = new Dictionary<(long, string), long>();
+        foreach (var c in correcciones.Equipos)
+        {
+            var equipo = _equipos.FirstOrDefault(e => e.Id == c.EquipoId);
+            if (equipo is null)
+            {
+                continue;
+            }
+
+            equipos[(equipo.PlantaId, ClaveUnidad(c.Clave))] = c.EquipoId;
+        }
+
+        _overridesUnidad = unidades;
+        _overridesEquipo = equipos;
+    }
+
     public ResolucionCatalogo ResolverPlanta(string valor, long empresaId, string? codigoPropuesto)
     {
         var visible = CargaMasivaTrabajadores.LimpiarCatalogoVisible(valor);
-        var clave = CargaMasivaTrabajadores.NormalizarCatalogo(visible);
-        var candidatos = _plantas
-            .Where(p => p.EmpresaId == empresaId)
-            .Where(p => CargaMasivaTrabajadores.NormalizarCatalogo(p.Codigo) == clave
-                || CargaMasivaTrabajadores.NormalizarCatalogo(p.Nombre) == clave)
-            .DistinctBy(p => p.Id)
-            .ToList();
+        var clave = ClaveUnidad(visible);
+
+        if (_overridesUnidad is not null
+            && _overridesUnidad.TryGetValue((empresaId, clave), out var plantaElegidaId))
+        {
+            var elegida = _plantas.First(p => p.Id == plantaElegidaId);
+            return ResolucionCatalogo.Existente(elegida.Id, elegida.Codigo, elegida.Nombre);
+        }
+
+        var candidatos = CandidatosPorClave(clave, empresaId);
 
         if (candidatos.Count == 0)
         {
             var guion = visible.LastIndexOf('-');
             if (guion >= 0 && guion < visible.Length - 1)
             {
-                var tramo = CargaMasivaTrabajadores.NormalizarCatalogo(visible[(guion + 1)..]);
-                candidatos = _plantas
-                    .Where(p => p.EmpresaId == empresaId)
-                    .Where(p => CargaMasivaTrabajadores.NormalizarCatalogo(p.Codigo) == tramo
-                        || CargaMasivaTrabajadores.NormalizarCatalogo(p.Nombre) == tramo)
-                    .DistinctBy(p => p.Id)
-                    .ToList();
+                var tramo = ClaveUnidad(visible[(guion + 1)..]);
+                candidatos = CandidatosPorClave(tramo, empresaId);
             }
         }
 
@@ -322,8 +482,7 @@ internal sealed class CatalogosResueltos
         {
             var existente = candidatos[0];
             if (!string.IsNullOrWhiteSpace(codigoPropuesto)
-                && CargaMasivaTrabajadores.NormalizarCatalogo(codigoPropuesto)
-                    != CargaMasivaTrabajadores.NormalizarCatalogo(existente.Codigo))
+                && ClaveUnidad(codigoPropuesto) != ClaveUnidad(existente.Codigo))
             {
                 return ResolucionCatalogo.Ambigua(
                     visible,
@@ -418,13 +577,31 @@ internal sealed class CatalogosResueltos
             .Select(CargaMasivaTrabajadores.LimpiarCatalogoVisible)
             .ToArray();
 
+        // Override explícito: la corrección va primero y no requiere que el valor coincida
+        // con el código/nombre/serie del equipo elegido (es justo lo que el usuario está
+        // reemplazando). La clave vacía cubre "fila sin columna equipo, dos equipos en la
+        // planta": el usuario eligió uno y vale para todas las filas de esa unidad.
+        if (_overridesEquipo is not null)
+        {
+            foreach (var clave in valores.Length == 0 ? [string.Empty] : valores.Select(ClaveUnidad))
+            {
+                if (_overridesEquipo.TryGetValue((plantaId, clave), out var equipoElegidoId))
+                {
+                    var elegido = _equipos.First(e => e.Id == equipoElegidoId);
+                    return ResolucionCatalogo.Existente(elegido.Id, elegido.Codigo, elegido.Nombre);
+                }
+            }
+        }
+
         var candidatos = _equipos
             .Where(e => e.PlantaId == plantaId)
             .Where(e => valores.Any(v =>
                 CargaMasivaTrabajadores.NormalizarCatalogo(e.Codigo) == CargaMasivaTrabajadores.NormalizarCatalogo(v)
                 || CargaMasivaTrabajadores.NormalizarCatalogo(e.Nombre) == CargaMasivaTrabajadores.NormalizarCatalogo(v)
                 || (e.Serie is not null && CargaMasivaTrabajadores.NormalizarCatalogo(e.Serie)
-                    == CargaMasivaTrabajadores.NormalizarCatalogo(v))))
+                    == CargaMasivaTrabajadores.NormalizarCatalogo(v))
+                || (AliasesEquipo.TryGetValue(ClaveUnidad(v), out var codigoAlias)
+                    && ClaveUnidad(e.Codigo) == ClaveUnidad(codigoAlias))))
             .DistinctBy(e => e.Id)
             .ToList();
 

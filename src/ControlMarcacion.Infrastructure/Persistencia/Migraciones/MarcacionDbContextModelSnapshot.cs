@@ -17,6 +17,131 @@ namespace ControlMarcacion.Infrastructure.Persistencia.Migraciones
 #pragma warning disable 612, 618
             modelBuilder.HasAnnotation("ProductVersion", "10.0.10");
 
+            modelBuilder.Entity("ControlMarcacion.Domain.Asistencia.AjusteRefrigerio", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("id");
+
+                    b.Property<bool>("Activo")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("activo");
+
+                    b.Property<DateTime>("CreadoEn")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("creado_en");
+
+                    b.Property<string>("CreadoPor")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("creado_por");
+
+                    b.Property<DateTime?>("EntradaRealAlAprobar")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("entrada_real_al_aprobar");
+
+                    b.Property<string>("Estado")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("estado");
+
+                    b.Property<DateOnly>("Fecha")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("fecha");
+
+                    b.Property<int?>("MinutosDescuentoAutomatico")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("minutos_descuento_automatico");
+
+                    b.Property<int>("MinutosDescuentoCorregido")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("minutos_descuento_corregido");
+
+                    b.Property<DateTime?>("ModificadoEn")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("modificado_en");
+
+                    b.Property<string>("ModificadoPor")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("modificado_por");
+
+                    b.Property<string>("Motivo")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("motivo");
+
+                    b.Property<string>("MotivoResolucion")
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("motivo_resolucion");
+
+                    b.Property<long>("PeriodoId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("periodo_id");
+
+                    b.Property<DateTime>("RegistradoEn")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("registrado_en");
+
+                    b.Property<string>("RegistradoPorUsuario")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("registrado_por_usuario");
+
+                    b.Property<bool>("RequiereRevision")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("requiere_revision");
+
+                    b.Property<DateTime?>("ResueltaEn")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("resuelta_en");
+
+                    b.Property<string>("ResueltaPorUsuario")
+                        .HasMaxLength(60)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("resuelta_por_usuario");
+
+                    b.Property<string>("RutaDocumentoSustento")
+                        .HasMaxLength(400)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("ruta_documento_sustento");
+
+                    b.Property<DateTime?>("SalidaRealAlAprobar")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("salida_real_al_aprobar");
+
+                    b.Property<long>("TrabajadorId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("trabajador_id");
+
+                    b.Property<long?>("TurnoIdAlAprobar")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("turno_id_al_aprobar");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("version");
+
+                    b.HasKey("Id")
+                        .HasName("pk_ajuste_refrigerio");
+
+                    b.HasIndex("PeriodoId")
+                        .HasDatabaseName("ix_ajuste_refrigerio_periodo_id");
+
+                    b.HasIndex("TrabajadorId", "Fecha")
+                        .IsUnique()
+                        .HasDatabaseName("uq_ajuste_refrigerio_trabajador_fecha")
+                        .HasFilter("estado NOT IN ('Rechazado', 'Cancelado')");
+
+                    b.ToTable("ajuste_refrigerio", (string)null);
+                });
+
             modelBuilder.Entity("ControlMarcacion.Domain.Asistencia.DescansoSustitutorio", b =>
                 {
                     b.Property<long>("Id")
@@ -585,6 +710,53 @@ namespace ControlMarcacion.Infrastructure.Persistencia.Migraciones
                         .HasDatabaseName("ix_equipo_marcador_planta_id_activo");
 
                     b.ToTable("equipo_marcador", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 10L,
+                            Activo = true,
+                            Codigo = "INTRACAN-01",
+                            CreadoEn = new DateTime(2026, 1, 1, 0, 0, 0, 0, DateTimeKind.Unspecified),
+                            Nombre = "Intracan / 20 mil",
+                            PlantaId = 2L
+                        },
+                        new
+                        {
+                            Id = 11L,
+                            Activo = true,
+                            Codigo = "DETERGENTES-01",
+                            CreadoEn = new DateTime(2026, 1, 1, 0, 0, 0, 0, DateTimeKind.Unspecified),
+                            Nombre = "Detergentes Lurín",
+                            PlantaId = 1L
+                        },
+                        new
+                        {
+                            Id = 12L,
+                            Activo = true,
+                            Codigo = "TUMI-01",
+                            CreadoEn = new DateTime(2026, 1, 1, 0, 0, 0, 0, DateTimeKind.Unspecified),
+                            Nombre = "Tumi",
+                            PlantaId = 4L
+                        },
+                        new
+                        {
+                            Id = 13L,
+                            Activo = true,
+                            Codigo = "PLANTA1-AL",
+                            CreadoEn = new DateTime(2026, 1, 1, 0, 0, 0, 0, DateTimeKind.Unspecified),
+                            Nombre = "Planta 1 — Apellidos A-L",
+                            PlantaId = 3L
+                        },
+                        new
+                        {
+                            Id = 14L,
+                            Activo = true,
+                            Codigo = "PLANTA1-MZ",
+                            CreadoEn = new DateTime(2026, 1, 1, 0, 0, 0, 0, DateTimeKind.Unspecified),
+                            Nombre = "Planta 1 — Apellidos M-Z",
+                            PlantaId = 3L
+                        });
                 });
 
             modelBuilder.Entity("ControlMarcacion.Domain.Catalogos.Feriado", b =>
@@ -1644,9 +1816,17 @@ namespace ControlMarcacion.Infrastructure.Persistencia.Migraciones
                         .HasColumnType("TEXT")
                         .HasColumnName("hora_fin");
 
+                    b.Property<TimeOnly?>("HoraFinRefrigerio")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("hora_fin_refrigerio");
+
                     b.Property<TimeOnly>("HoraInicio")
                         .HasColumnType("TEXT")
                         .HasColumnName("hora_inicio");
+
+                    b.Property<TimeOnly?>("HoraInicioRefrigerio")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("hora_inicio_refrigerio");
 
                     b.Property<int>("MinutosAnticipacionEntrada")
                         .ValueGeneratedOnAdd()
@@ -1690,6 +1870,10 @@ namespace ControlMarcacion.Infrastructure.Persistencia.Migraciones
                         .HasMaxLength(80)
                         .HasColumnType("TEXT")
                         .HasColumnName("nombre");
+
+                    b.Property<TimeOnly?>("UmbralSalidaRefrigerio")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("umbral_salida_refrigerio");
 
                     b.HasKey("Id")
                         .HasName("pk_turno");
@@ -1886,9 +2070,17 @@ namespace ControlMarcacion.Infrastructure.Persistencia.Migraciones
                         .HasColumnType("TEXT")
                         .HasColumnName("hora_fin");
 
+                    b.Property<TimeOnly?>("HoraFinRefrigerio")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("hora_fin_refrigerio");
+
                     b.Property<TimeOnly>("HoraInicio")
                         .HasColumnType("TEXT")
                         .HasColumnName("hora_inicio");
+
+                    b.Property<TimeOnly?>("HoraInicioRefrigerio")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("hora_inicio_refrigerio");
 
                     b.Property<int>("MinutosAnticipacionEntrada")
                         .HasColumnType("INTEGER")
@@ -1926,6 +2118,10 @@ namespace ControlMarcacion.Infrastructure.Persistencia.Migraciones
                     b.Property<long>("TurnoId")
                         .HasColumnType("INTEGER")
                         .HasColumnName("turno_id");
+
+                    b.Property<TimeOnly?>("UmbralSalidaRefrigerio")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("umbral_salida_refrigerio");
 
                     b.HasKey("Id")
                         .HasName("pk_version_turno");
@@ -2339,6 +2535,11 @@ namespace ControlMarcacion.Infrastructure.Persistencia.Migraciones
                         .HasColumnType("TEXT")
                         .HasColumnName("diagnosticos");
 
+                    b.Property<string>("DocumentoOperativo")
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("documento_operativo");
+
                     b.Property<long>("EquipoId")
                         .HasColumnType("INTEGER")
                         .HasColumnName("equipo_id");
@@ -2502,6 +2703,109 @@ namespace ControlMarcacion.Infrastructure.Persistencia.Migraciones
                         .HasDatabaseName("ix_error_importacion_importacion_id");
 
                     b.ToTable("error_importacion", (string)null);
+                });
+
+            modelBuilder.Entity("ControlMarcacion.Domain.Marcaciones.IdentificacionOperativaBiometrica", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("id");
+
+                    b.Property<bool>("Activo")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("activo");
+
+                    b.Property<long?>("AsignacionMarcadorId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("asignacion_marcador_id");
+
+                    b.Property<DateTime?>("ConciliadaEn")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("conciliada_en");
+
+                    b.Property<DateTime>("CreadoEn")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("creado_en");
+
+                    b.Property<string>("CreadoPor")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("creado_por");
+
+                    b.Property<long>("DecisionOrigenId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("decision_origen_id");
+
+                    b.Property<long>("EquipoId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("equipo_id");
+
+                    b.Property<string>("Estado")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("estado");
+
+                    b.Property<DateOnly?>("FechaFin")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("fecha_fin");
+
+                    b.Property<DateOnly>("FechaInicio")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("fecha_inicio");
+
+                    b.Property<string>("HuellaRespaldo")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("huella_respaldo");
+
+                    b.Property<DateTime?>("ModificadoEn")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("modificado_en");
+
+                    b.Property<string>("ModificadoPor")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("modificado_por");
+
+                    b.Property<string>("NumeroDocumento")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("numero_documento");
+
+                    b.Property<string>("Pin")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("pin");
+
+                    b.Property<long?>("TrabajadorId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("trabajador_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_identificacion_operativa_biometrica");
+
+                    b.HasIndex("AsignacionMarcadorId")
+                        .HasDatabaseName("ix_identificacion_operativa_biometrica_asignacion_marcador_id");
+
+                    b.HasIndex("DecisionOrigenId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_identificacion_operativa_biometrica_decision_origen_id");
+
+                    b.HasIndex("TrabajadorId")
+                        .HasDatabaseName("ix_identificacion_operativa_biometrica_trabajador_id");
+
+                    b.HasIndex("EquipoId", "Pin", "FechaInicio")
+                        .HasDatabaseName("ix_identificacion_operativa_biometrica_equipo_id_pin_fecha_inicio");
+
+                    b.ToTable("identificacion_operativa_biometrica", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_identificacion_operativa_vigencia", "[fecha_fin] IS NULL OR [fecha_fin] >= [fecha_inicio]");
+                        });
                 });
 
             modelBuilder.Entity("ControlMarcacion.Domain.Marcaciones.ImportacionMarcador", b =>
@@ -4983,7 +5287,7 @@ namespace ControlMarcacion.Infrastructure.Persistencia.Migraciones
                         {
                             Id = 1L,
                             Activo = true,
-                            Codigo = "DET",
+                            Codigo = "013",
                             CreadoEn = new DateTime(2026, 1, 1, 0, 0, 0, 0, DateTimeKind.Unspecified),
                             EmpresaId = 1L,
                             Nombre = "PLANTA DETERGENTES LURÍN"
@@ -4992,7 +5296,7 @@ namespace ControlMarcacion.Infrastructure.Persistencia.Migraciones
                         {
                             Id = 2L,
                             Activo = true,
-                            Codigo = "P20M",
+                            Codigo = "010",
                             CreadoEn = new DateTime(2026, 1, 1, 0, 0, 0, 0, DateTimeKind.Unspecified),
                             EmpresaId = 1L,
                             Nombre = "PLANTA INTRACAN/FEM"
@@ -5001,7 +5305,7 @@ namespace ControlMarcacion.Infrastructure.Persistencia.Migraciones
                         {
                             Id = 3L,
                             Activo = true,
-                            Codigo = "P01",
+                            Codigo = "027",
                             CreadoEn = new DateTime(2026, 1, 1, 0, 0, 0, 0, DateTimeKind.Unspecified),
                             EmpresaId = 2L,
                             Nombre = "PLANTA 1"
@@ -5010,10 +5314,10 @@ namespace ControlMarcacion.Infrastructure.Persistencia.Migraciones
                         {
                             Id = 4L,
                             Activo = true,
-                            Codigo = "SULF",
+                            Codigo = "025",
                             CreadoEn = new DateTime(2026, 1, 1, 0, 0, 0, 0, DateTimeKind.Unspecified),
                             EmpresaId = 2L,
-                            Nombre = "Planta Sulfonación"
+                            Nombre = "Planta Tumi"
                         });
                 });
 
@@ -6437,6 +6741,43 @@ namespace ControlMarcacion.Infrastructure.Persistencia.Migraciones
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
                         .HasConstraintName("fk_error_importacion_importacion_marcador_importacion_id");
+                });
+
+            modelBuilder.Entity("ControlMarcacion.Domain.Marcaciones.IdentificacionOperativaBiometrica", b =>
+                {
+                    b.HasOne("ControlMarcacion.Domain.Personal.AsignacionMarcador", "AsignacionMarcador")
+                        .WithMany()
+                        .HasForeignKey("AsignacionMarcadorId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_identificacion_operativa_biometrica_asignacion_marcador_asignacion_marcador_id");
+
+                    b.HasOne("ControlMarcacion.Domain.Marcaciones.DecisionVinculacionBiometrica", "DecisionOrigen")
+                        .WithMany()
+                        .HasForeignKey("DecisionOrigenId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_identificacion_operativa_biometrica_decision_vinculacion_biometrica_decision_origen_id");
+
+                    b.HasOne("ControlMarcacion.Domain.Catalogos.EquipoMarcador", "Equipo")
+                        .WithMany()
+                        .HasForeignKey("EquipoId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_identificacion_operativa_biometrica_equipo_marcador_equipo_id");
+
+                    b.HasOne("ControlMarcacion.Domain.Personal.Trabajador", "Trabajador")
+                        .WithMany()
+                        .HasForeignKey("TrabajadorId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_identificacion_operativa_biometrica_trabajador_trabajador_id");
+
+                    b.Navigation("AsignacionMarcador");
+
+                    b.Navigation("DecisionOrigen");
+
+                    b.Navigation("Equipo");
+
+                    b.Navigation("Trabajador");
                 });
 
             modelBuilder.Entity("ControlMarcacion.Domain.Marcaciones.ImportacionMarcador", b =>

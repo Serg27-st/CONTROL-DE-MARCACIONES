@@ -303,7 +303,7 @@ internal sealed class ServicioProgramacionMasiva(
             if (faltantes.Count > 0)
             {
                 throw new ReglaNegocioException(
-                    $"{faltantes.Count} trabajador(es) no pertenecen a la planta seleccionada o no están activos.");
+                    $"{faltantes.Count} trabajador(es) no pertenecen a la unidad seleccionada o no están activos.");
             }
         }
 
@@ -314,7 +314,7 @@ internal sealed class ServicioProgramacionMasiva(
     {
         if (!await alcance.PuedeVerPlantaAsync(plantaId, cancelacion).ConfigureAwait(false))
         {
-            throw new ReglaNegocioException("No tiene acceso a la planta seleccionada.");
+            throw new ReglaNegocioException("No tiene acceso a la unidad seleccionada.");
         }
     }
 

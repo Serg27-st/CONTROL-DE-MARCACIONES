@@ -338,7 +338,7 @@ public sealed class ServicioFeriadosTests : IDisposable
     {
         await contexto.Plantas.AddAsync(new Planta
         {
-            Id = id, Codigo = "P01", Nombre = "Planta 01", EmpresaId = 1
+            Id = id, Codigo = "027", Nombre = "Planta 01", EmpresaId = 1
         });
         await contexto.SaveChangesAsync();
     }

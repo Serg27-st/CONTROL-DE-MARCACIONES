@@ -54,10 +54,11 @@ internal sealed class CargaMasivaTrabajadores(
         string usuario,
         bool actualizarExistentes = false,
         bool registrarMarcadores = true,
+        CorreccionesCargaMasiva? correcciones = null,
         CancellationToken cancelacion = default) =>
         ProcesarNucleoAsync(
             contenido, nombreArchivo, usuario, soloValidar: true, actualizarExistentes,
-            registrarMarcadores, huellaPuestosEsperada: null, cancelacion);
+            registrarMarcadores, huellaPuestosEsperada: null, correcciones, cancelacion);
 
     public Task<ResultadoCargaMasiva> ConfirmarAsync(
         Stream contenido,
@@ -66,6 +67,7 @@ internal sealed class CargaMasivaTrabajadores(
         string huellaPuestosEsperada,
         bool actualizarExistentes = false,
         bool registrarMarcadores = true,
+        CorreccionesCargaMasiva? correcciones = null,
         CancellationToken cancelacion = default)
     {
         if (string.IsNullOrWhiteSpace(huellaPuestosEsperada))
@@ -76,7 +78,7 @@ internal sealed class CargaMasivaTrabajadores(
 
         return ProcesarNucleoAsync(
             contenido, nombreArchivo, usuario, soloValidar: false, actualizarExistentes,
-            registrarMarcadores, huellaPuestosEsperada, cancelacion);
+            registrarMarcadores, huellaPuestosEsperada, correcciones, cancelacion);
     }
 
     public Task<ResultadoCargaMasiva> ProcesarAsync(
@@ -89,7 +91,25 @@ internal sealed class CargaMasivaTrabajadores(
         CancellationToken cancelacion = default) =>
         ProcesarNucleoAsync(
             contenido, nombreArchivo, usuario, soloValidar, actualizarExistentes,
-            registrarMarcadores, huellaPuestosEsperada: null, cancelacion);
+            registrarMarcadores, huellaPuestosEsperada: null, correcciones: null, cancelacion);
+
+    public async Task<IReadOnlyList<OpcionCatalogoCargaMasiva>> ListarUnidadesAsync(
+        CancellationToken cancelacion = default) =>
+        await contexto.Plantas.AsNoTracking()
+            .Where(p => p.Activo)
+            .OrderBy(p => p.Empresa!.RazonSocial).ThenBy(p => p.Codigo)
+            .Select(p => new OpcionCatalogoCargaMasiva(
+                p.Id, p.Codigo, p.Nombre, p.EmpresaId, p.Empresa!.RazonSocial))
+            .ToListAsync(cancelacion).ConfigureAwait(false);
+
+    public async Task<IReadOnlyList<OpcionCatalogoCargaMasiva>> ListarEquiposAsync(
+        CancellationToken cancelacion = default) =>
+        await contexto.EquiposMarcador.AsNoTracking()
+            .Where(e => e.Activo)
+            .OrderBy(e => e.Planta!.Nombre).ThenBy(e => e.Codigo)
+            .Select(e => new OpcionCatalogoCargaMasiva(
+                e.Id, e.Codigo, e.Nombre, e.PlantaId, e.Planta!.Nombre))
+            .ToListAsync(cancelacion).ConfigureAwait(false);
 
     private async Task<ResultadoCargaMasiva> ProcesarNucleoAsync(
         Stream contenido,
@@ -99,6 +119,7 @@ internal sealed class CargaMasivaTrabajadores(
         bool actualizarExistentes,
         bool registrarMarcadores,
         string? huellaPuestosEsperada,
+        CorreccionesCargaMasiva? correcciones,
         CancellationToken cancelacion)
     {
         // Se decide por el contenido y no por la extensión: un .xlsx renombrado a .csv, o al
@@ -133,6 +154,7 @@ internal sealed class CargaMasivaTrabajadores(
         try
         {
             var catalogos = await CatalogosResueltos.CargarAsync(contexto, cancelacion).ConfigureAwait(false);
+            catalogos.AplicarCorrecciones(correcciones);
             var puestos = AnalizarPuestos(datos, columnas, catalogos);
 
             var errores = new List<ErrorCargaMasiva>();
@@ -813,7 +835,7 @@ internal sealed class CargaMasivaTrabajadores(
             [Columna.TieneHijos] = "SI",
             [Columna.Empresa] = "CONSULTING ADVISERS S.A.C",
             [Columna.Unidad] = "PLANTA DETERGENTES LURÍN",
-            [Columna.CodigoUnidad] = "DET",
+            [Columna.CodigoUnidad] = "013",
             [Columna.TipoPlanilla] = "OBRERO",
             [Columna.Puesto] = "OPERARIO",
             [Columna.FechaIngreso] = "01/08/2026",

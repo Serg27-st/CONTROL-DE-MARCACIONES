@@ -511,31 +511,16 @@ public sealed class TrabajadoresController(
             var resultado = await cargaMasiva
                 .PrevisualizarAsync(
                     contenido, archivo.FileName, usuario, actualizarExistentes,
-                    registrarMarcadores, cancelacion)
+                    registrarMarcadores, correcciones: null, cancelacion)
                 .ConfigureAwait(false);
 
-            string? token = null;
-
-            if (resultado.Puestos.Ambiguos.Count == 0
-                && !resultado.Conciliacion.TieneBloqueos
-                && resultado.FilasLeidas > resultado.Rechazados)
-            {
-                token = Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture);
-                cache.Set(
-                    ClaveCache(token),
-                    new CargaMasivaPendiente(
-                        contenido.ToArray(),
-                        archivo.FileName,
-                        usuario,
-                        actualizarExistentes,
-                        registrarMarcadores,
-                        resultado.HuellaConfirmacion),
-                    VigenciaPrevisualizacion);
-            }
+            var token = await EnlazarPrevisualizacionAsync(
+                contenido.ToArray(), archivo.FileName, usuario, actualizarExistentes,
+                registrarMarcadores, resultado, CorreccionesCargaMasiva.Vacia).ConfigureAwait(false);
 
             return View(
                 "CargaMasiva",
-                new CargaMasivaVm { Resultado = resultado, TokenConfirmacion = token });
+                await ArmarVmAsync(resultado, token, cancelacion).ConfigureAwait(false));
         }
         catch (ReglaNegocioException excepcion)
         {
@@ -581,10 +566,94 @@ public sealed class TrabajadoresController(
                     pendiente.HuellaConfirmacion,
                     pendiente.ActualizarExistentes,
                     pendiente.RegistrarMarcadores,
+                    pendiente.Correcciones,
                     cancelacion)
                 .ConfigureAwait(false);
 
-            return View("CargaMasiva", new CargaMasivaVm { Resultado = resultado });
+            return View(
+                "CargaMasiva",
+                await ArmarVmAsync(resultado, null, cancelacion).ConfigureAwait(false));
+        }
+        catch (ReglaNegocioException excepcion)
+        {
+            TempData["Error"] = excepcion.Message;
+            return RedirectToAction(nameof(CargaMasiva));
+        }
+    }
+
+    /// <summary>
+    /// Reanaliza la plantilla ya cargada aplicando las correcciones que el usuario eligió
+    /// en el aviso de error. Reutiliza el mismo archivo (el contenido vive en el caché bajo
+    /// el token); nunca pide volver a subirlo.
+    /// </summary>
+    /// <remarks>
+    /// La huella de puestos del nuevo resultado reemplaza a la anterior: el usuario corrige
+    /// una unidad y, si las filas afectadas cambiaban de puesto o de empresa, los puestos se
+    /// vuelven a conciliar. Confirmar sin pasar por este endpoint rechaza la carga porque la
+    /// huella cacheada es la inicial y no incorpora las correcciones.
+    /// </remarks>
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> ReanalizarCargaMasiva(
+        string? token,
+        string[]? unidadContexto,
+        string[]? unidadClave,
+        long[]? unidadIdElegido,
+        string[]? equipoContexto,
+        string[]? equipoClave,
+        long[]? equipoIdElegido,
+        CancellationToken cancelacion)
+    {
+        if (string.IsNullOrWhiteSpace(token)
+            || !cache.TryGetValue<CargaMasivaPendiente>(ClaveCache(token), out var pendiente)
+            || pendiente is null)
+        {
+            TempData["Error"] =
+                "La previsualización venció o ya fue utilizada. Vuelva a analizar el archivo.";
+            return RedirectToAction(nameof(CargaMasiva));
+        }
+
+        var usuario = User.Identity?.Name ?? "sistema";
+
+        if (!string.Equals(pendiente.Usuario, usuario, StringComparison.OrdinalIgnoreCase))
+        {
+            return Forbid();
+        }
+
+        var unidades = ArmarCorrecciones(
+            unidadContexto, unidadClave, unidadIdElegido,
+            (c, k, i) => new CorreccionUnidadCargaMasiva(c, k, i));
+        var equipos = ArmarCorrecciones(
+            equipoContexto, equipoClave, equipoIdElegido,
+            (c, k, i) => new CorreccionEquipoCargaMasiva(c, k, i));
+        var correcciones = new CorreccionesCargaMasiva(unidades, equipos);
+
+        try
+        {
+            using var contenido = new MemoryStream(pendiente.Contenido, writable: false);
+            var resultado = await cargaMasiva
+                .PrevisualizarAsync(
+                    contenido,
+                    pendiente.NombreArchivo,
+                    usuario,
+                    pendiente.ActualizarExistentes,
+                    pendiente.RegistrarMarcadores,
+                    correcciones,
+                    cancelacion)
+                .ConfigureAwait(false);
+
+            // Se rebobina para serializarlo de nuevo bajo el mismo token; la próxima
+            // confirmación debe aplicar exactamente estas correcciones, no las anteriores.
+            var nuevoToken = await EnlazarPrevisualizacionAsync(
+                pendiente.Contenido, pendiente.NombreArchivo, usuario,
+                pendiente.ActualizarExistentes, pendiente.RegistrarMarcadores,
+                resultado, correcciones).ConfigureAwait(false);
+
+            cache.Remove(ClaveCache(token));
+
+            return View(
+                "CargaMasiva",
+                await ArmarVmAsync(resultado, nuevoToken, cancelacion).ConfigureAwait(false));
         }
         catch (ReglaNegocioException excepcion)
         {
@@ -608,13 +677,88 @@ public sealed class TrabajadoresController(
 
     private static string ClaveCache(string token) => $"carga-masiva:{token}";
 
+    private async Task<CargaMasivaVm> ArmarVmAsync(
+        ResultadoCargaMasiva resultado,
+        string? token,
+        CancellationToken cancelacion) =>
+        new()
+        {
+            Resultado = resultado,
+            TokenConfirmacion = token,
+            UnidadesCatalogo = await cargaMasiva.ListarUnidadesAsync(cancelacion).ConfigureAwait(false),
+            EquiposCatalogo = await cargaMasiva.ListarEquiposAsync(cancelacion).ConfigureAwait(false),
+        };
+
+    private Task<string?> EnlazarPrevisualizacionAsync(
+        byte[] contenido,
+        string nombreArchivo,
+        string usuario,
+        bool actualizarExistentes,
+        bool registrarMarcadores,
+        ResultadoCargaMasiva resultado,
+        CorreccionesCargaMasiva correcciones)
+    {
+        if (resultado.Puestos.Ambiguos.Count > 0
+            || resultado.Conciliacion.TieneBloqueos
+            || resultado.FilasLeidas <= resultado.Rechazados)
+        {
+            // Aun bloqueada, la previsualización se mantiene en caché para que el usuario
+            // pueda intentar correcciones sin volver a subir el archivo.
+            var tokenBloqueado = Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture);
+            cache.Set(
+                ClaveCache(tokenBloqueado),
+                new CargaMasivaPendiente(
+                    contenido, nombreArchivo, usuario, actualizarExistentes,
+                    registrarMarcadores, resultado.HuellaConfirmacion, correcciones),
+                VigenciaPrevisualizacion);
+            return Task.FromResult<string?>(tokenBloqueado);
+        }
+
+        var token = Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture);
+        cache.Set(
+            ClaveCache(token),
+            new CargaMasivaPendiente(
+                contenido, nombreArchivo, usuario, actualizarExistentes,
+                registrarMarcadores, resultado.HuellaConfirmacion, correcciones),
+            VigenciaPrevisualizacion);
+        return Task.FromResult<string?>(token);
+    }
+
+    private static List<T> ArmarCorrecciones<T>(
+        string[]? contextos,
+        string[]? claves,
+        long[]? ids,
+        Func<string, string, long, T> fabrica)
+    {
+        if (contextos is null || claves is null || ids is null)
+        {
+            return [];
+        }
+
+        var n = Math.Min(contextos.Length, Math.Min(claves.Length, ids.Length));
+        var lista = new List<T>(n);
+        for (var i = 0; i < n; i++)
+        {
+            // Id 0 = "mantener como está", el usuario no eligió nada en ese selector.
+            if (ids[i] <= 0)
+            {
+                continue;
+            }
+
+            lista.Add(fabrica(contextos[i] ?? string.Empty, claves[i] ?? string.Empty, ids[i]));
+        }
+
+        return lista;
+    }
+
     private sealed record CargaMasivaPendiente(
         byte[] Contenido,
         string NombreArchivo,
         string Usuario,
         bool ActualizarExistentes,
         bool RegistrarMarcadores,
-        string HuellaConfirmacion);
+        string HuellaConfirmacion,
+        CorreccionesCargaMasiva Correcciones);
 
     /// <summary>Plantas de una empresa, para encadenar los desplegables del formulario.</summary>
     [HttpGet]

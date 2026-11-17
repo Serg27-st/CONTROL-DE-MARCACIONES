@@ -231,6 +231,7 @@ public sealed partial class PlantasHabilitadasMvcTests
                     ["Seguridad:AdminClave"] = "WebTurnos2026",
                     ["Despliegue:HostingLocal"] = "false",
                     ["Despliegue:AbrirNavegador"] = "false",
+                    ["Operaciones:AplicarMigracionesAlArranque"] = "true",
                     ["Urls"] = "http://127.0.0.1:0",
                     ["Logging:LogLevel:Default"] = "Warning",
                     ["Logging:LogLevel:Microsoft.EntityFrameworkCore"] = "Warning"

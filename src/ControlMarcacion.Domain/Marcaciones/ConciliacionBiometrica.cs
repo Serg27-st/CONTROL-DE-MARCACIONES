@@ -22,7 +22,16 @@ public enum ResultadoDecisionVinculacion
     PropuestaDesactualizada = 5,
     ConflictoVigencia = 6,
     EvidenciaInsuficiente = 7,
-    RevisionManual = 8
+    RevisionManual = 8,
+    IdentificacionPendienteCreada = 9,
+    AmpliacionHistoricaCreada = 10,
+    YaAmpliadaHistoricamente = 11
+}
+
+public enum EstadoIdentificacionOperativaBiometrica
+{
+    Pendiente = 1,
+    Conciliada = 2
 }
 
 public enum BaseConfirmacionVinculacion
@@ -73,6 +82,7 @@ public class DecisionVinculacionBiometrica : EntidadBase
     public long EquipoId { get; set; }
     public EquipoMarcador? Equipo { get; set; }
     public string Pin { get; set; } = null!;
+    public string? DocumentoOperativo { get; set; }
     public DateOnly FechaInicio { get; set; }
     public DateOnly? FechaFin { get; set; }
     public BaseConfirmacionVinculacion BaseConfirmacion { get; set; }
@@ -91,4 +101,27 @@ public class DecisionVinculacionBiometrica : EntidadBase
     public DateTime? ConfirmadaEn { get; set; }
     public long? AsignacionMarcadorId { get; set; }
     public AsignacionMarcador? AsignacionMarcador { get; set; }
+}
+
+/// <summary>
+/// DNI obtenido de la convención operativa Name=user.u para un PIN con PMV no resuelto.
+/// No representa un trabajador ni acredita identidad documental.
+/// </summary>
+public class IdentificacionOperativaBiometrica : EntidadBase
+{
+    public long EquipoId { get; set; }
+    public EquipoMarcador? Equipo { get; set; }
+    public string Pin { get; set; } = null!;
+    public string NumeroDocumento { get; set; } = null!;
+    public DateOnly FechaInicio { get; set; }
+    public DateOnly? FechaFin { get; set; }
+    public string HuellaRespaldo { get; set; } = null!;
+    public long DecisionOrigenId { get; set; }
+    public DecisionVinculacionBiometrica? DecisionOrigen { get; set; }
+    public EstadoIdentificacionOperativaBiometrica Estado { get; set; }
+    public long? TrabajadorId { get; set; }
+    public Trabajador? Trabajador { get; set; }
+    public long? AsignacionMarcadorId { get; set; }
+    public AsignacionMarcador? AsignacionMarcador { get; set; }
+    public DateTime? ConciliadaEn { get; set; }
 }

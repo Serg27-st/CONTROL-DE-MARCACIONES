@@ -276,7 +276,7 @@ public sealed class ProgramacionMasivaTests : IDisposable
         var ex = await Should.ThrowAsync<ReglaNegocioException>(
             () => svc.ConfirmarAsync(sol, "irrelevante", "coord", CancellationToken.None));
 
-        ex.Message.ShouldContain("planta");
+        ex.Message.ShouldContain("unidad");
     }
 
     [Fact]
@@ -390,6 +390,55 @@ public sealed class ProgramacionMasivaTests : IDisposable
             TurnoId = _turnoIdNoc,
             FechaInicio = FechaBase
         });
+        await _contexto.SaveChangesAsync();
+
+        var ex = await Should.ThrowAsync<ReglaNegocioException>(
+            () => svc.ConfirmarAsync(sol, hash, "coord", CancellationToken.None));
+
+        ex.Message.ShouldContain("previsualización");
+    }
+
+    [Fact]
+    public async Task CONC_02_asignacion_futura_cerrada_no_produce_solapamiento()
+    {
+        var t = await CrearTrabajadorAsync("70000902", turnoId: _turnoIdDiu);
+
+        _contexto.AsignacionesTurno.Add(new AsignacionTurno
+        {
+            TrabajadorId = t.Id,
+            TurnoId = _turnoIdNoc,
+            FechaInicio = new DateOnly(2025, 1, 1),
+            FechaFin = new DateOnly(2025, 6, 30)
+        });
+        await _contexto.SaveChangesAsync();
+
+        var sol = Solicitud(_turnoIdNoc, FechaBase, t.Id);
+        var svc = CrearServicio();
+        var hash = await ObtenerHashAsync(svc, sol);
+
+        var res = await svc.ConfirmarAsync(sol, hash, "coord", CancellationToken.None);
+
+        res.Procesados.ShouldBe(1);
+        res.Errores.ShouldBe(0);
+        var abiertas = await _contexto.AsignacionesTurno
+            .Where(a => a.TrabajadorId == t.Id && a.FechaFin == null)
+            .CountAsync();
+        abiertas.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task CONC_03_cambio_desde_ficha_invalida_hash_masivo()
+    {
+        var t = await CrearTrabajadorAsync("70000903", turnoId: _turnoIdDiu);
+        var sol = Solicitud(_turnoIdNoc, FechaBase, t.Id);
+        var svc = CrearServicio();
+
+        var hash = await ObtenerHashAsync(svc, sol);
+
+        var vigente = await _contexto.AsignacionesTurno
+            .SingleAsync(a => a.TrabajadorId == t.Id && a.FechaFin == null);
+        vigente.FechaInicio = new DateOnly(2024, 6, 1);
+        vigente.ModificadoPor = "ficha";
         await _contexto.SaveChangesAsync();
 
         var ex = await Should.ThrowAsync<ReglaNegocioException>(

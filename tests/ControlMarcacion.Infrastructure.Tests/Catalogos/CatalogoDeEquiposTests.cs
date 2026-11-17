@@ -139,9 +139,13 @@ public sealed class CatalogoDeEquiposTests : IDisposable
         await CrearEquipoAsync("DET-AL", "Detergentes A-L", PlantaDetergentes);
         await CrearEquipoAsync("DET-MZ", "Detergentes M-Z", PlantaDetergentes);
 
+        // El filtro único de serie debe dejar convivir TODOS los equipos sin serie, sean
+        // los que se acaban de dar de alta aquí o los cinco que vienen de DatosSemilla.
         var sinSerie = await contexto.EquiposMarcador
             .AsNoTracking()
-            .CountAsync(e => e.Serie == null, CancellationToken.None);
+            .Where(e => e.Serie == null
+                && (e.Codigo == "DET-AL" || e.Codigo == "DET-MZ"))
+            .CountAsync(CancellationToken.None);
 
         sinSerie.ShouldBe(2);
     }

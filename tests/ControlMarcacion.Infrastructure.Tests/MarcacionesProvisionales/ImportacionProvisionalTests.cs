@@ -1,6 +1,7 @@
 using ClosedXML.Excel;
 using ControlMarcacion.Application.Marcaciones;
 using ControlMarcacion.Application.Marcaciones.Dto;
+using ControlMarcacion.Application.MarcacionesProvisionales.Dto;
 using ControlMarcacion.Domain.Catalogos;
 using ControlMarcacion.Domain.Comun;
 using ControlMarcacion.Domain.MarcacionesProvisionales;
@@ -295,7 +296,10 @@ public sealed class ImportacionProvisionalTests : IDisposable
         var exportador = new ExportadorMarcacionesProvisionales();
         var archivo = exportador.Exportar(
             resultado.Jornadas,
-            "DET-AL - Detergentes A-L",
+            new AlcanceExportacionProvisional(
+                ModalidadExportacionProvisional.Equipo,
+                "PLANTA DETERGENTES",
+                "DET-AL - Detergentes A-L"),
             DateOnly.FromDateTime(Marca1),
             DateOnly.FromDateTime(Marca1),
             "coordinador");
@@ -316,14 +320,14 @@ public sealed class ImportacionProvisionalTests : IDisposable
 
         using var libro = new XLWorkbook(new MemoryStream(archivo));
         var hoja = libro.Worksheet("Marcaciones");
-        var encabezados = Enumerable.Range(1, 13)
+        var encabezados = Enumerable.Range(1, 14)
             .Select(columna => hoja.Cell(1, columna).GetString())
             .ToList();
 
         encabezados.ShouldBe([
             "Fecha",
             "ID marcador",
-            "DNI",
+            "DNI trabajador",
             "Apellido paterno",
             "Apellido materno",
             "Nombres",
@@ -333,9 +337,10 @@ public sealed class ImportacionProvisionalTests : IDisposable
             "Unidad",
             "Área",
             "Centro de costo",
-            "Observación"
+            "Observación",
+            "ID"
         ]);
-        hoja.Cell(1, 14).IsEmpty().ShouldBeTrue();
+        hoja.Cell(1, 15).IsEmpty().ShouldBeTrue();
 
         foreach (var conceptoOficial in new[]
                  {

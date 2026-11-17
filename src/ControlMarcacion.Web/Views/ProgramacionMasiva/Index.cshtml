@@ -7,7 +7,7 @@
     <div>
         <h1>Programación masiva de turnos</h1>
         <p class="texto-suave">
-            Asignar un turno fijo a varios trabajadores de una planta a la vez.
+            Asignar un turno fijo a varios trabajadores de una unidad a la vez.
         </p>
     </div>
 </div>
@@ -26,7 +26,7 @@
     <form method="post" asp-action="Seleccion" class="formulario-vertical">
         <div class="rejilla-formulario">
             <div class="campo">
-                <label for="PlantaId">Planta</label>
+                <label for="PlantaId">Unidad</label>
                 <select id="PlantaId" name="PlantaId" class="select-buscable" required>
                     <option value="">— Seleccione —</option>
                     @foreach (var p in Model.Plantas)

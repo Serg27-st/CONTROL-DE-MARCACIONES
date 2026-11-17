@@ -40,6 +40,61 @@ public class Turno : EntidadBase
     public int MinutosRefrigerio { get; set; }
 
     /// <summary>
+    /// Hora en que empieza el refrigerio dentro del turno, cuando hay una ventana definida.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Si está presente, el motor descuenta el refrigerio <b>del tramo real donde cae</b>
+    /// —ordinario, sobretiempo, nocturno, trabajo en descanso—, no como escalar global. Con
+    /// ventana 12:30–13:15 en un turno 07:00–17:21 el refrigerio no "come" los primeros 15
+    /// minutos de HE cuando la salida pasa de 17:21; con ventana 21:30–22:15 en un turno
+    /// 19:00–05:21, la intersección con la franja 22:00–06:00 determina qué 15 minutos se
+    /// restan de los nocturnos.
+    /// </para>
+    /// <para>
+    /// Debe ir siempre pareada con <see cref="HoraFinRefrigerio"/> y respetar
+    /// <see cref="MinutosRefrigerio"/>: la duración del intervalo tiene que coincidir con el
+    /// escalar. Es un dato redundante a propósito: el escalar sigue siendo la fuente de
+    /// verdad numérica y el intervalo decide la ubicación.
+    /// </para>
+    /// <para>
+    /// Nulo: el motor cae al comportamiento previo a F2 (descuento escalar sobre la jornada
+    /// total). Es la vía de retrocompatibilidad para los turnos históricos.
+    /// </para>
+    /// </remarks>
+    public TimeOnly? HoraInicioRefrigerio { get; set; }
+
+    /// <summary>
+    /// Hora en que termina el refrigerio. Debe ir pareada con <see cref="HoraInicioRefrigerio"/>.
+    /// En un turno que cruza medianoche, una hora menor que <see cref="HoraInicio"/> se ancla
+    /// al día siguiente al calcular.
+    /// </summary>
+    public TimeOnly? HoraFinRefrigerio { get; set; }
+
+    /// <summary>
+    /// Umbral de salida por debajo del cual el refrigerio no se descuenta.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Modela la regla del sábado extraordinario diurno: si la salida es menor o igual al
+    /// umbral (15:00 para GCA), no se descuenta refrigerio porque es física y
+    /// administrativamente implausible que el trabajador lo haya tomado en una jornada de
+    /// 8 horas sin interrupción formal. Si la salida es estrictamente mayor que el umbral,
+    /// el refrigerio se descuenta normal (ventana si está declarada, escalar si no).
+    /// </para>
+    /// <para>
+    /// Nulo: el refrigerio se descuenta siempre, como en F2. Es el valor por omisión y la
+    /// vía de retrocompatibilidad para el DIU histórico L-V.
+    /// </para>
+    /// <para>
+    /// ⚠️ Punto de validación con Planillas: el umbral inclusivo (≤) introduce un salto de
+    /// minutos reconocidos entre 15:00 y 15:01 (en DIU, de 480 a 436). GCA debe confirmar
+    /// que acepta esa discontinuidad antes de activar la regla en producción.
+    /// </para>
+    /// </remarks>
+    public TimeOnly? UmbralSalidaRefrigerio { get; set; }
+
+    /// <summary>
     /// Tolerancia de llegada antes de considerar la marcación como tardanza.
     /// La tolerancia es <b>inclusiva</b>: llegar exactamente en el minuto límite es puntual.
     /// </summary>
@@ -160,6 +215,100 @@ public class Turno : EntidadBase
     /// Hora límite para salir sin que los minutos posteriores al fin cuenten como sobretiempo.
     /// </summary>
     public TimeOnly LimiteGraciaSalida => HoraFin.AddMinutes(MinutosGraciaSalida);
+
+    /// <summary>
+    /// Verifica la coherencia de la ventana horaria del refrigerio con el resto del turno.
+    /// </summary>
+    /// <remarks>
+    /// Devuelve <c>null</c> cuando la configuración es válida, o el mensaje de la primera
+    /// inconsistencia encontrada. Es una función pura: no toca base ni servicios, para que
+    /// pueda llamarse tanto desde el servicio al guardar como desde un test.
+    /// <list type="bullet">
+    ///   <item>Las dos horas deben estar informadas o ambas nulas.</item>
+    ///   <item>La duración debe coincidir con <see cref="MinutosRefrigerio"/>.</item>
+    ///   <item>El intervalo debe caer dentro del turno (anclado al cruce de medianoche).</item>
+    /// </list>
+    /// </remarks>
+    public string? ValidarVentanaRefrigerio()
+    {
+        var tieneInicio = HoraInicioRefrigerio.HasValue;
+        var tieneFin = HoraFinRefrigerio.HasValue;
+
+        if (tieneInicio != tieneFin)
+        {
+            return "La ventana de refrigerio debe llevar inicio y fin, o dejar ambas vacías.";
+        }
+
+        if (!tieneInicio)
+        {
+            return null;
+        }
+
+        var hi = HoraInicioRefrigerio!.Value;
+        var hf = HoraFinRefrigerio!.Value;
+
+        // Para turnos que cruzan medianoche, las horas menores que HoraInicio corresponden al
+        // día siguiente: se desplazan 1440 min al medir la duración y la contención.
+        var minutosInicio = hi.ToTimeSpan().TotalMinutes
+                            + (CruzaMedianoche && hi < HoraInicio ? 1440 : 0);
+        var minutosFin = hf.ToTimeSpan().TotalMinutes
+                         + (CruzaMedianoche && hf < HoraInicio ? 1440 : 0);
+        var duracion = (int)(minutosFin - minutosInicio);
+
+        if (duracion <= 0)
+        {
+            return "El fin del refrigerio debe ser posterior al inicio.";
+        }
+
+        if (duracion != MinutosRefrigerio)
+        {
+            return $"La duración del refrigerio ({duracion} min) no coincide con " +
+                   $"MinutosRefrigerio ({MinutosRefrigerio}).";
+        }
+
+        var minutosInicioTurno = HoraInicio.ToTimeSpan().TotalMinutes;
+        var minutosFinTurno = HoraFin.ToTimeSpan().TotalMinutes
+                              + (CruzaMedianoche ? 1440 : 0);
+
+        if (minutosInicio < minutosInicioTurno || minutosFin > minutosFinTurno)
+        {
+            return "La ventana de refrigerio debe caer dentro del turno.";
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Verifica la coherencia del umbral de salida que suprime el descuento de refrigerio.
+    /// Devuelve <c>null</c> si es válido o no está informado.
+    /// </summary>
+    /// <remarks>
+    /// El umbral debe caer dentro del turno —entre <see cref="HoraInicio"/> y
+    /// <see cref="HoraFin"/>, anclado al cruce de medianoche—, y no debe coincidir con el
+    /// inicio del turno (sería imposible salir antes de empezar). Un umbral igual a
+    /// <see cref="HoraFin"/> es válido: significa "si sale a la hora del turno o antes".
+    /// </remarks>
+    public string? ValidarUmbralSalidaRefrigerio()
+    {
+        if (UmbralSalidaRefrigerio is not { } umbral)
+        {
+            return null;
+        }
+
+        var minutosUmbral = umbral.ToTimeSpan().TotalMinutes
+                            + (CruzaMedianoche && umbral < HoraInicio ? 1440 : 0);
+        var minutosInicioTurno = HoraInicio.ToTimeSpan().TotalMinutes;
+        var minutosFinTurno = HoraFin.ToTimeSpan().TotalMinutes
+                              + (CruzaMedianoche ? 1440 : 0);
+
+        if (minutosUmbral <= minutosInicioTurno || minutosUmbral > minutosFinTurno)
+        {
+            return "El umbral de salida debe caer dentro del turno, estrictamente después " +
+                   "del inicio y no más allá del fin.";
+        }
+
+        return null;
+    }
 }
 
 [Flags]

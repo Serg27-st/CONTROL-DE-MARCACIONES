@@ -1,0 +1,77 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="2e7ca49a-61aa-4d4a-8f6d-51078391cba4" name="stafur@PCGCAREM-DF 2026-11-13 16:17:17" runUser="GCA\stafur" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-11-13T16:17:17.3081242-05:00" queuing="2026-11-13T16:17:17.3081246-05:00" start="2026-11-13T16:17:13.7407273-05:00" finish="2026-11-13T16:17:17.3158351-05:00" />
+  <TestSettings name="default" id="0fe01f31-a213-4cf0-b729-79ace7f4c38f">
+    <Deployment runDeploymentRoot="stafur_PCGCAREM-DF_2026-11-13_16_17_17" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="2c4a36b6-9957-46e9-8711-082beeb9089f" testId="7c2454f7-0a8c-488b-2415-db66d3edffbb" testName="ControlMarcacion.Infrastructure.Tests.Personal.CargaMasivaCatalogosDinamicosTests.CATDYN_alias_04_nombre_y_codigo_se_contradicen_bloquea_la_fila" computerName="PCGCAREM-DF" duration="00:00:02.4865979" startTime="2026-11-13T16:17:14.6960155-05:00" endTime="2026-11-13T16:17:17.1989676-05:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="2c4a36b6-9957-46e9-8711-082beeb9089f">
+      <Output>
+        <ErrorInfo>
+          <Message>Shouldly.ShouldAssertException : vista.Errores.Single().Motivo&#xD;
+    should contain (case insensitive comparison)&#xD;
+"DET"&#xD;
+    but was actually&#xD;
+"La referencia coincide con más de un elemento o colisiona con otro catálogo."</Message>
+          <StackTrace>   at ControlMarcacion.Infrastructure.Tests.Personal.CargaMasivaCatalogosDinamicosTests.CATDYN_alias_04_nombre_y_codigo_se_contradicen_bloquea_la_fila() in C:\Users\stafur\Documents\CONTROL DE MARCACIONES\tests\ControlMarcacion.Infrastructure.Tests\Personal\CargaMasivaCatalogosDinamicosTests.cs:line 149&#xD;
+   at System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw()&#xD;
+   at System.Runtime.CompilerServices.TaskAwaiter.ThrowForNonSuccess(Task task)&#xD;
+   at System.Runtime.CompilerServices.TaskAwaiter.HandleNonSuccessAndDebuggerNotification(Task task, ConfigureAwaitOptions options)&#xD;
+--- End of stack trace from previous location ---&#xD;
+   at System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw()&#xD;
+   at System.Runtime.CompilerServices.TaskAwaiter.ThrowForNonSuccess(Task task)&#xD;
+   at System.Runtime.CompilerServices.TaskAwaiter.HandleNonSuccessAndDebuggerNotification(Task task, ConfigureAwaitOptions options)&#xD;
+   at System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw()&#xD;
+   at System.Runtime.CompilerServices.TaskAwaiter.ThrowForNonSuccess(Task task)&#xD;
+   at System.Runtime.CompilerServices.TaskAwaiter.HandleNonSuccessAndDebuggerNotification(Task task, ConfigureAwaitOptions options)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="ControlMarcacion.Infrastructure.Tests.Personal.CargaMasivaCatalogosDinamicosTests.CATDYN_alias_04_nombre_y_codigo_se_contradicen_bloquea_la_fila" storage="c:\users\stafur\documents\control de marcaciones\tests\controlmarcacion.infrastructure.tests\bin\release\net10.0\controlmarcacion.infrastructure.tests.dll" id="7c2454f7-0a8c-488b-2415-db66d3edffbb">
+      <Execution id="2c4a36b6-9957-46e9-8711-082beeb9089f" />
+      <TestMethod codeBase="C:\Users\stafur\Documents\CONTROL DE MARCACIONES\tests\ControlMarcacion.Infrastructure.Tests\bin\Release\net10.0\ControlMarcacion.Infrastructure.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ControlMarcacion.Infrastructure.Tests.Personal.CargaMasivaCatalogosDinamicosTests" name="CATDYN_alias_04_nombre_y_codigo_se_contradicen_bloquea_la_fila" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="7c2454f7-0a8c-488b-2415-db66d3edffbb" executionId="2c4a36b6-9957-46e9-8711-082beeb9089f" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Resultados sin formato de lista" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="Todos los resultados cargados" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="1" executed="1" passed="0" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.5+1b188a7b0a (64-bit .NET 10.0.11)&#xD;
+[xUnit.net 00:00:00.16]   Discovering: ControlMarcacion.Infrastructure.Tests&#xD;
+[xUnit.net 00:00:00.34]   Discovered:  ControlMarcacion.Infrastructure.Tests&#xD;
+[xUnit.net 00:00:00.38]   Starting:    ControlMarcacion.Infrastructure.Tests&#xD;
+[xUnit.net 00:00:02.92]       Shouldly.ShouldAssertException : vista.Errores.Single().Motivo&#xD;
+[xUnit.net 00:00:02.92]           should contain (case insensitive comparison)&#xD;
+[xUnit.net 00:00:02.92]       "DET"&#xD;
+[xUnit.net 00:00:02.92]           but was actually&#xD;
+[xUnit.net 00:00:02.92]       "La referencia coincide con más de un elemento o colisiona con otro catálogo."&#xD;
+[xUnit.net 00:00:02.92]       Stack Trace:&#xD;
+[xUnit.net 00:00:02.92]         C:\Users\stafur\Documents\CONTROL DE MARCACIONES\tests\ControlMarcacion.Infrastructure.Tests\Personal\CargaMasivaCatalogosDinamicosTests.cs(149,0): at ControlMarcacion.Infrastructure.Tests.Personal.CargaMasivaCatalogosDinamicosTests.CATDYN_alias_04_nombre_y_codigo_se_contradicen_bloquea_la_fila()&#xD;
+[xUnit.net 00:00:02.92]            at System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw()&#xD;
+[xUnit.net 00:00:02.92]            at System.Runtime.CompilerServices.TaskAwaiter.ThrowForNonSuccess(Task task)&#xD;
+[xUnit.net 00:00:02.92]            at System.Runtime.CompilerServices.TaskAwaiter.HandleNonSuccessAndDebuggerNotification(Task task, ConfigureAwaitOptions options)&#xD;
+[xUnit.net 00:00:02.92]         --- End of stack trace from previous location ---&#xD;
+[xUnit.net 00:00:02.92]            at System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw()&#xD;
+[xUnit.net 00:00:02.92]            at System.Runtime.CompilerServices.TaskAwaiter.ThrowForNonSuccess(Task task)&#xD;
+[xUnit.net 00:00:02.92]            at System.Runtime.CompilerServices.TaskAwaiter.HandleNonSuccessAndDebuggerNotification(Task task, ConfigureAwaitOptions options)&#xD;
+[xUnit.net 00:00:02.92]            at System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw()&#xD;
+[xUnit.net 00:00:02.92]            at System.Runtime.CompilerServices.TaskAwaiter.ThrowForNonSuccess(Task task)&#xD;
+[xUnit.net 00:00:02.92]            at System.Runtime.CompilerServices.TaskAwaiter.HandleNonSuccessAndDebuggerNotification(Task task, ConfigureAwaitOptions options)&#xD;
+[xUnit.net 00:00:02.93]   Finished:    ControlMarcacion.Infrastructure.Tests&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="PCGCAREM-DF" outcome="Error" timestamp="2026-11-13T16:17:17.2024956-05:00">
+        <Text>[xUnit.net 00:00:02.91]     ControlMarcacion.Infrastructure.Tests.Personal.CargaMasivaCatalogosDinamicosTests.CATDYN_alias_04_nombre_y_codigo_se_contradicen_bloquea_la_fila [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

@@ -17,6 +17,11 @@ public class Planta : EntidadBase
 
     public Empresa? Empresa { get; set; }
 
+    /// <summary>
+    /// Código oficial de la unidad en la contabilidad de Intradevco (tres dígitos, con
+    /// ceros a la izquierda): 010, 013, 025, 027. Es el único código del sistema — el
+    /// sistema no mantiene un alias interno aparte.
+    /// </summary>
     public string Codigo { get; set; } = null!;
 
     public string Nombre { get; set; } = null!;

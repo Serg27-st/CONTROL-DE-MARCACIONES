@@ -231,6 +231,15 @@ public sealed class CargaMasivaVm
     /// </summary>
     public string? TokenConfirmacion { get; init; }
 
+    /// <summary>
+    /// Unidades activas del catálogo, para los selectores del aviso de error. Vacío en la
+    /// pantalla inicial: no hay nada que corregir hasta que haya resultado.
+    /// </summary>
+    public IReadOnlyList<OpcionCatalogoCargaMasiva> UnidadesCatalogo { get; init; } = [];
+
+    /// <summary>Equipos activos, con su plantaId (<c>PadreId</c>) para filtrar.</summary>
+    public IReadOnlyList<OpcionCatalogoCargaMasiva> EquiposCatalogo { get; init; } = [];
+
     public bool PuedeConfirmar => Resultado is { SoloValidacion: true } resultado
         && resultado.Puestos.Ambiguos.Count == 0
         && !resultado.Conciliacion.TieneBloqueos

@@ -46,7 +46,7 @@ public sealed class ProgramacionMasivaController(
     {
         if (plantaId <= 0 || turnoId <= 0)
         {
-            TempData["Error"] = "Seleccione una planta y un turno.";
+            TempData["Error"] = "Seleccione una unidad y un turno.";
             return RedirectToAction(nameof(Index));
         }
 

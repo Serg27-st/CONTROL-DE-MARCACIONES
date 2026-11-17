@@ -47,7 +47,7 @@
                     <option value="">Todos</option>
                     @foreach (var equipo in Model.Equipos)
                     {
-                        @* Sin planta elegida se muestra también la planta del aparato. *@
+                        @* Sin unidad elegida se muestra también la unidad del aparato. *@
                         var etiqueta = Model.Filtro.PlantaId is null
                             ? $"{equipo.Nombre} ({equipo.Codigo}) · {equipo.Planta}"
                             : $"{equipo.Nombre} ({equipo.Codigo})";
@@ -213,7 +213,7 @@
                     <tr>
                         <th>Documento</th>
                         <th>Apellidos y nombres</th>
-                        @* Dos columnas y no una: dentro de una planta, «14» a secas lo llevan
+                        @* Dos columnas y no una: dentro de una unidad, «14» a secas lo llevan
                            dos personas, y el aparato es lo que las distingue. Va el código y
                            no el nombre, que no cabe y partiría la fila en dos líneas.
                            Van junto al nombre y no al final porque identifican a la persona,

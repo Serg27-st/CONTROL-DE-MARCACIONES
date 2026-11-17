@@ -15,7 +15,8 @@ namespace ControlMarcacion.Web.Controllers;
 [Authorize(Roles = $"{RolesSistema.Coordinador},{RolesSistema.Administrador}")]
 public sealed class AsistenciaController(
     IServicioCalculoTareo servicio,
-    IServicioPeriodos periodos) : Controller
+    IServicioPeriodos periodos,
+    IServicioAjusteRefrigerio ajustesRefrigerio) : Controller
 {
     /// <summary>Trabajadores por página del listado del tareo.</summary>
     /// <remarks>
@@ -70,6 +71,17 @@ public sealed class AsistenciaController(
                 .LiquidarPeriodoAsync(seleccionado.Value, cancelacion)
                 .ConfigureAwait(false)
         };
+
+        // F2.1.2-cierre: ajustes de refrigerio vigentes del periodo, indexados por
+        // (trabajador, fecha), para que la vista pueda mostrar el valor actual y permitir
+        // edición directa desde el detalle del día.
+        var ajustes = await ajustesRefrigerio
+            .ListarPorPeriodoAsync(seleccionado.Value, cancelacion)
+            .ConfigureAwait(false);
+
+        ViewBag.AjustesRefrigerio = ajustes
+            .Where(a => a.Estado == EstadoAjusteRefrigerio.Aprobado && !a.RequiereRevision)
+            .ToDictionary(a => (a.TrabajadorId, a.Fecha), a => a);
 
         return View(modelo);
     }
