@@ -83,6 +83,12 @@ public sealed record GuardarMarcadorRequest
 }
 
 /// <summary>
+/// Resultado de <see cref="IServicioMarcadores.AsegurarRegistradoAsync"/>: dice si el código
+/// ya estaba en el catálogo o si hubo que darlo de alta.
+/// </summary>
+public sealed record AsegurarMarcadorResultado(long MarcadorId, bool Registrado);
+
+/// <summary>
 /// Fila del catálogo de equipos.
 /// </summary>
 public sealed record EquipoListaDto(

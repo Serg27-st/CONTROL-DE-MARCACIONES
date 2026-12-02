@@ -11,18 +11,14 @@ namespace ControlMarcacion.Domain.Tests.Asistencia.F1;
 /// </summary>
 /// <remarks>
 /// Estas pruebas tapan el hallazgo P0-B de la auditoría: antes, un turno con el campo
-/// configurado también suprimía refrigerio en L–V, en sábado rotativo y en los cruces
+/// configurado también suprimía refrigerio en L–V y en los cruces
 /// nocturno viernes→sábado y sábado→domingo.
 /// </remarks>
 public class F2_1_1_AlcanceUmbralRefrigerio
 {
-    // F2.1.1-A1 — L-V ordinario con umbral configurado: umbral desactivado en F2.1.2 ----
-
     [Fact]
     public void A1_LunesAViernes_con_umbral_sin_efecto_automatico_descuenta_refrigerio()
     {
-        // F2.1.2-cierre: UmbralSalidaRefrigerio ya no suprime automáticamente. El ajuste
-        // directo autorizado vive en AjusteRefrigerio (edición desde /Asistencia).
         var turno = F1_FixturesTurnos.DiuSabadoExtraordinario();
 
         var r = CalculadoraTareo.Calcular(F1_FixturesTurnos.Entrada(
@@ -37,10 +33,8 @@ public class F2_1_1_AlcanceUmbralRefrigerio
         r.MinutosOrdinarios.ShouldBe(375);
     }
 
-    // F2.1.1-A2 — Sábado rotativo: descuenta refrigerio normal ------------------------
-
     [Fact]
-    public void A2_sabado_rotativo_con_umbral_sin_efecto_descuenta_refrigerio()
+    public void A2_sabado_rotativo_diurno_con_umbral_es_extraordinario()
     {
         var turno = F1_FixturesTurnos.DiuSabadoExtraordinario();
         turno.DiasAplicables = DiasSemana.Todos;
@@ -59,8 +53,10 @@ public class F2_1_1_AlcanceUmbralRefrigerio
 
         var r = CalculadoraTareo.Calcular(entrada);
 
-        r.MinutosTrabajados.ShouldBe(375);
-        r.MinutosOrdinarios.ShouldBe(375);
+        r.MinutosTrabajados.ShouldBe(420);
+        r.MinutosOrdinarios.ShouldBe(0);
+        r.MinutosExtra25.ShouldBe(120);
+        r.MinutosExtra35.ShouldBe(300);
     }
 
     // F2.1.1-A3 — Feriado trabajado: descuenta refrigerio normal ----------------------
@@ -160,13 +156,9 @@ public class F2_1_1_AlcanceUmbralRefrigerio
         r.MinutosExtra100.ShouldBe(321);
     }
 
-    // F2.1.1-A6 — Sábado extraordinario con umbral desactivado en F2.1.2 --------------
-
     [Fact]
-    public void A6_sabado_extraordinario_salida_1500_descuenta_refrigerio_por_ventana()
+    public void A6_sabado_extraordinario_salida_1500_omite_el_descuento_por_ventana()
     {
-        // La supresión automática del umbral se desactivó en F2.1.2. La corrección a 0 min
-        // en un sábado adicional se hace ahora con AjusteRefrigerio directo.
         var r = CalculadoraTareo.Calcular(F1_FixturesTurnos.Entrada(
             F1_FixturesTurnos.Sabado, F1_FixturesTurnos.DiuSabadoExtraordinario(),
             marcaciones:
@@ -175,9 +167,9 @@ public class F2_1_1_AlcanceUmbralRefrigerio
                 new DateTime(2026, 7, 4, 15, 0, 0)
             ]));
 
-        r.MinutosTrabajados.ShouldBe(435);
+        r.MinutosTrabajados.ShouldBe(480);
         r.MinutosExtra25.ShouldBe(120);
-        r.MinutosExtra35.ShouldBe(315);
+        r.MinutosExtra35.ShouldBe(360);
         r.MinutosSalidaAnticipada.ShouldBe(0);
     }
 }

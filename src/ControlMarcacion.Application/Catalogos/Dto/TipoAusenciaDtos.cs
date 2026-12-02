@@ -24,6 +24,7 @@ public sealed record TipoAusenciaListaDto(
         ComportamientoAusencia.JustificadaNoRemunerada => "Justificada sin goce",
         ComportamientoAusencia.Subsidiada => "Subsidiada (EsSalud)",
         ComportamientoAusencia.PermisoParcial => "Permiso parcial",
+        ComportamientoAusencia.MovilidadEmpresarial => "Movilidad empresarial",
         _ => "Desconocido"
     };
 }

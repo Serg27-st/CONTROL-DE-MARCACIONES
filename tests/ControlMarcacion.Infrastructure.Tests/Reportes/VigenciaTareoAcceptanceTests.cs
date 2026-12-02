@@ -131,8 +131,17 @@ public sealed class VigenciaTareoAcceptanceTests : IDisposable
         await AgregarTareoAsync(trabajadorId);
         await EsperarMarcaPosteriorAsync();
 
+        // Se toma la versión APLICABLE a la fecha del tareo (Dia = 2026-07-10). Desde
+        // 06/11/2026 DIU tiene una segunda versión abierta con los horarios corregidos,
+        // que NO aplica a julio: modificarla no debe desactualizar un tareo de julio
+        // (semántica de vigencia por fecha). El cambio relevante es sobre la versión que
+        // cubre Dia, que es la histórica.
         var version = await contexto.VersionesTurno
-            .SingleAsync(v => v.TurnoId == TurnoDiurno && v.FechaFin == null);
+            .Where(v => v.TurnoId == TurnoDiurno && v.Activo
+                && v.FechaInicio <= Dia
+                && (v.FechaFin == null || v.FechaFin >= Dia))
+            .OrderByDescending(v => v.FechaInicio)
+            .FirstAsync();
         version.MinutosTolerancia++;
         await contexto.SaveChangesAsync(CancellationToken.None);
 
@@ -189,7 +198,8 @@ public sealed class VigenciaTareoAcceptanceTests : IDisposable
             FechaInicio = new DateOnly(2026, 7, 1)
         });
         await contexto.SaveChangesAsync(CancellationToken.None);
-        await AgregarTareoAsync(trabajadorId);
+        // Calculado cuando el ciclo daba el turno diurno ese día.
+        await AgregarTareoAsync(trabajadorId, TurnoDiurno);
         await EsperarMarcaPosteriorAsync();
 
         tramo.Tipo = TipoTramoRotacion.Descanso;
@@ -206,7 +216,7 @@ public sealed class VigenciaTareoAcceptanceTests : IDisposable
     {
         var trabajadorA = await CrearTrabajadorAsync("71000008", PlantaA);
         var trabajadorB = await CrearTrabajadorAsync("71000009", PlantaB);
-        var tareoA = await AgregarTareoAsync(trabajadorA);
+        var tareoA = await AgregarTareoAsync(trabajadorA, capturarContexto: true);
         await AgregarTareoAsync(trabajadorB);
         await EsperarMarcaPosteriorAsync();
         await AgregarJustificacionAsync(trabajadorA);
@@ -223,7 +233,7 @@ public sealed class VigenciaTareoAcceptanceTests : IDisposable
     public async Task VIG_09_un_cambio_descriptivo_no_usado_por_el_calculo_no_invalida_el_tareo()
     {
         var trabajadorId = await CrearTrabajadorAsync("71000010", PlantaA);
-        var tareo = await AgregarTareoAsync(trabajadorId);
+        var tareo = await AgregarTareoAsync(trabajadorId, capturarContexto: true);
         await EsperarMarcaPosteriorAsync();
 
         var trabajador = await contexto.Trabajadores.SingleAsync(t => t.Id == trabajadorId);
@@ -233,6 +243,23 @@ public sealed class VigenciaTareoAcceptanceTests : IDisposable
         (await MetadatosAsync(new AlcanceSinRestriccion()))
             .Calculo.EstaAlDia.ShouldBeTrue();
         tareo.CalculadoEn.ShouldBeLessThan(trabajador.ModificadoEn!.Value);
+    }
+
+    [Fact]
+    public async Task B3B_Reportes_no_atribuye_tareo_historico_a_la_planta_destino()
+    {
+        var trabajadorId = await CrearTrabajadorAsync("71000011", PlantaA);
+        await AgregarTareoAsync(trabajadorId);
+        var trabajador = await contexto.Trabajadores.Include(t => t.PeriodosLaborales)
+            .ThenInclude(p => p.AsignacionesPlanta).SingleAsync(t => t.Id == trabajadorId);
+        var vinculo = trabajador.PeriodosLaborales.Single();
+        vinculo.AsignacionesPlanta.Single().FechaFin = Dia;
+        vinculo.AsignacionesPlanta.Add(new AsignacionPlanta { PlantaId = PlantaB, FechaInicio = Dia.AddDays(1) });
+        trabajador.PlantaId = PlantaB;
+        await contexto.SaveChangesAsync();
+
+        (await MetadatosAsync(new AlcanceDePlantas(PlantaA))).Calculo.SinCalcular.ShouldBeFalse();
+        (await MetadatosAsync(new AlcanceDePlantas(PlantaB))).Calculo.SinCalcular.ShouldBeTrue();
     }
 
     [Fact]
@@ -289,17 +316,26 @@ public sealed class VigenciaTareoAcceptanceTests : IDisposable
         return trabajador.Id;
     }
 
-    private async Task<TareoDiario> AgregarTareoAsync(long trabajadorId)
+    private async Task<TareoDiario> AgregarTareoAsync(long trabajadorId, long? turnoId = null, bool capturarContexto = false)
     {
         var tareo = new TareoDiario
         {
             PeriodoId = PeriodoJulio2026,
             TrabajadorId = trabajadorId,
             Fecha = Dia,
+            TurnoId = turnoId,
             Estado = EstadoTareo.Puntual,
             TipoDiaNoLaborable = TipoDiaNoLaborable.Ninguno,
             CalculadoEn = DateTime.Now
         };
+        if (capturarContexto)
+        {
+            var lote = await new ResolvedorProgramacionEfectiva(contexto)
+                .CargarAsync([trabajadorId], Dia.AddDays(-1), Dia.AddDays(1), CancellationToken.None);
+            tareo.ContextoProgramacionJson = ContextoProgramacionTareo.Capturar(lote.Resolver(trabajadorId, Dia),
+                lote.Resolver(trabajadorId, Dia.AddDays(-1)), lote.Resolver(trabajadorId, Dia.AddDays(1))).Serializar();
+        }
+
         await contexto.TareosDiarios.AddAsync(tareo);
         await contexto.SaveChangesAsync(CancellationToken.None);
         return tareo;

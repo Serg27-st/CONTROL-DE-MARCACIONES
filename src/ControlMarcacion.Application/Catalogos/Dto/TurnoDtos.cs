@@ -23,7 +23,10 @@ public sealed record TurnoListaDto(
     IReadOnlyList<string> PlantasHabilitadas,
     IReadOnlyList<long> PlantasHabilitadasIds,
     bool Activo,
-    int TrabajadoresAsignados)
+    int TrabajadoresAsignados,
+    TimeOnly? HoraInicioRefrigerio = null,
+    TimeOnly? HoraFinRefrigerio = null,
+    TimeOnly? UmbralSalidaRefrigerio = null)
 {
     /// <summary>Duración bruta del turno, sin descontar el refrigerio.</summary>
     public int DuracionBrutaMinutos => CruzaMedianoche
@@ -71,6 +74,15 @@ public sealed record GuardarTurnoRequest
 
     [Range(0, 240, ErrorMessage = "El refrigerio debe estar entre 0 y 240 minutos.")]
     public int MinutosRefrigerio { get; init; }
+
+    public TimeOnly? HoraInicioRefrigerio { get; init; }
+
+    public TimeOnly? HoraFinRefrigerio { get; init; }
+
+    public TimeOnly? UmbralSalidaRefrigerio { get; init; }
+
+    /// <summary>Permite quitar los valores opcionales enviando los tres campos vacíos.</summary>
+    public bool ActualizarConfiguracionRefrigerio { get; init; }
 
     [Range(0, 120, ErrorMessage = "La tolerancia debe estar entre 0 y 120 minutos.")]
     public int MinutosTolerancia { get; init; }

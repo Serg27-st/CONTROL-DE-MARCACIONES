@@ -101,7 +101,7 @@ public sealed class FeriadoFechaInicioAcceptanceTests : IDisposable
     }
 
     [Fact]
-    public async Task FER004_01_cruce_hacia_feriado_conserva_clasificacion_del_dia_de_inicio()
+    public async Task FER004_01_cruce_hacia_feriado_conserva_la_fecha_de_inicio_y_parte_los_minutos_a_las_00()
     {
         var trabajadorId = await CrearTrabajadorYMarcasAsync(DiaPrevio, "74004001");
 
@@ -111,13 +111,16 @@ public sealed class FeriadoFechaInicioAcceptanceTests : IDisposable
         resultado.Estado.ShouldBe(EstadoTareo.Puntual);
         resultado.TipoDiaNoLaborable.ShouldBe(TipoDiaNoLaborable.Ninguno);
         resultado.MinutosTrabajados.ShouldBe(622);
-        resultado.MinutosOrdinarios.ShouldBe(622);
+        // F6-R3.2: la jornada sigue en la fecha de inicio, pero lo trabajado dentro del feriado es HE100:
+        // 19:00–00:00 = 300 min ordinarios; 00:00–05:22 = 322 min al 100 % (el remanente).
+        resultado.MinutosOrdinarios.ShouldBe(300);
         resultado.MinutosExtra25.ShouldBe(0);
         resultado.MinutosExtra35.ShouldBe(0);
+        (resultado.MinutosTrabajados - resultado.MinutosOrdinarios).ShouldBe(322);
     }
 
     [Fact]
-    public async Task FER004_02_inicio_en_feriado_conserva_clasificacion_hasta_dia_siguiente()
+    public async Task FER004_02_inicio_en_feriado_conserva_la_fecha_y_solo_lo_trabajado_en_el_feriado_es_100()
     {
         var trabajadorId = await CrearTrabajadorYMarcasAsync(Feriado, "74004002");
 
@@ -127,11 +130,12 @@ public sealed class FeriadoFechaInicioAcceptanceTests : IDisposable
         resultado.Estado.ShouldBe(EstadoTareo.Puntual);
         resultado.TipoDiaNoLaborable.ShouldBe(TipoDiaNoLaborable.Feriado);
         resultado.MinutosTrabajados.ShouldBe(622);
-        // El tareo conserva la distribución física; FER-002 hace que la liquidación no
-        // vuelva a pagar estos ordinarios y valore una sola base como feriado trabajado.
-        resultado.MinutosOrdinarios.ShouldBe(622);
+        // F6-R3.2: 19:00–00:00 = 300 min dentro del feriado (HE100, el remanente); los 322 min posteriores
+        // caen en un día hábil y siguen la regla del turno: ordinarios hasta su fin teórico.
+        resultado.MinutosOrdinarios.ShouldBe(322);
         resultado.MinutosExtra25.ShouldBe(0);
         resultado.MinutosExtra35.ShouldBe(0);
+        (resultado.MinutosTrabajados - resultado.MinutosOrdinarios).ShouldBe(300);
     }
 
     private async Task<long> CrearTrabajadorYMarcasAsync(DateOnly fechaInicio, string documento)

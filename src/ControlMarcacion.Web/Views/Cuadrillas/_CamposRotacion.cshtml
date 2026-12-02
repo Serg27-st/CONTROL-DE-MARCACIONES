@@ -1,0 +1,39 @@
+@model ProgramarCuadrillaDatosVm
+<div class="rejilla cuad-campos">
+    <div class="campo"><label asp-for="Desde">Fecha efectiva</label><input asp-for="Desde" type="date" required data-cuad-fecha /><span asp-validation-for="Desde" class="error-campo"></span></div>
+    <div class="campo"><label asp-for="Hasta">Fin inclusivo</label><input asp-for="Hasta" type="date" /><small>Obligatorio para un temporal. En una finita permanente el sistema calcula el fin.</small></div>
+    <div class="campo" data-cuad-modalidad><label asp-for="Modalidad">Modalidad</label><select asp-for="Modalidad"><option value="Finita">Secuencia finita</option><option value="Automatica">Ciclo automático</option></select></div>
+    <div class="campo"><label asp-for="Fase">Fase</label><select asp-for="Fase"><option value="Conservar">Conservar fase</option><option value="Reiniciar">Reiniciar fase</option></select></div>
+    <div class="campo"><label asp-for="FechaAncla">Ancla del ciclo (opcional)</label><input asp-for="FechaAncla" type="date" /><small>Si se reinicia, tome como ancla la fecha efectiva o indique una anterior.</small></div>
+    <div class="campo campo-casilla"><input asp-for="UsaPlantilla" data-cuad-plantilla /><label asp-for="UsaPlantilla">Usar ciclo automático de cuatro semanas</label></div>
+</div>
+<div class="rejilla cuad-campos" data-cuad-plantilla-campos>
+    <div class="campo"><label asp-for="TurnoDiurnoId">Turno de las primeras dos semanas</label><select asp-for="TurnoDiurnoId" data-cuad-turnos asp-items="@(new SelectList(Model.Turnos, "Id", "Nombre"))"><option value="">Seleccione…</option></select></div>
+    <div class="campo"><label asp-for="TurnoNocturnoId">Turno de las últimas dos semanas</label><select asp-for="TurnoNocturnoId" data-cuad-turnos asp-items="@(new SelectList(Model.Turnos, "Id", "Nombre"))"><option value="">Seleccione…</option></select></div>
+    <div class="campo">
+        <label asp-for="DiaDescanso">Descanso semanal</label>
+        <select asp-for="DiaDescanso">
+            <option value="Sunday">Domingo</option><option value="Monday">Lunes</option><option value="Tuesday">Martes</option>
+            <option value="Wednesday">Miércoles</option><option value="Thursday">Jueves</option><option value="Friday">Viernes</option><option value="Saturday">Sábado</option>
+        </select>
+    </div>
+</div>
+<div data-cuad-tramos>
+    <p>Configure los tramos en orden. Cada descanso explícito ocupa un día. Las filas vacías se ignoran.</p>
+    <div class="tabla-contenedor cuad-scroll" tabindex="0" role="region" aria-label="Tramos de la rotación">
+        <table class="tabla">
+            <thead><tr><th scope="col">Tramo</th><th scope="col">Tipo</th><th scope="col">Turno</th><th scope="col">Días</th></tr></thead>
+            <tbody>
+                @for (var i = 0; i < Model.Tramos.Count; i++)
+                {
+                    <tr data-cuad-tramo>
+                        <th scope="row">@(i + 1)</th>
+                        <td><select asp-for="Tramos[i].Tipo" data-cuad-tipo aria-label="Tipo del tramo @(i + 1)"><option value="Trabajo">Trabajo</option><option value="Descanso">Descanso</option></select></td>
+                        <td><select asp-for="Tramos[i].TurnoId" data-cuad-turnos data-cuad-turno aria-label="Turno del tramo @(i + 1)" asp-items="@(new SelectList(Model.Turnos, "Id", "Nombre"))"><option value="">Seleccione…</option></select></td>
+                        <td><input asp-for="Tramos[i].Dias" data-cuad-dias aria-label="Días del tramo @(i + 1)" type="number" min="1" max="366" /></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</div>

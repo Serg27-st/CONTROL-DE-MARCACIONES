@@ -130,6 +130,13 @@ public sealed class ResumenTareoVm : ReporteVm
     /// </remarks>
     public TotalesResumenTareo Totales { get; init; } = TotalesResumenTareo.Vacio;
 
+    /// <summary>La consulta se intentó, pero terminó con un error de negocio conocido.</summary>
+    public bool ConsultaFallida { get; init; }
+
+    /// <summary>La consulta terminó correctamente y no encontró filas.</summary>
+    public bool ConsultaExitosaSinResultados =>
+        HayAlcanceSeleccionado && !ConsultaFallida && Resultado.TotalElementos == 0;
+
     /// <summary>Filas por página. Vive aquí porque la vista también la necesita.</summary>
     public const int FilasPorPagina = 50;
 }

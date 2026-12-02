@@ -1,0 +1,131 @@
+@model ReasignarMarcadorVm
+@{
+    ViewData["Title"] = "Reasignar marcador";
+}
+
+<div class="titulo-pagina">
+    <h1>Reasignar código biométrico</h1>
+    <a class="boton boton-secundario" asp-action="Index">Volver a Personal</a>
+</div>
+
+@if (!ViewData.ModelState.IsValid)
+{
+    <div class="aviso aviso-error" role="alert">
+        <strong>No se pudo completar la operación. Revise lo siguiente:</strong>
+        <ul>
+            @foreach (var error in ViewData.ModelState.Values.SelectMany(v => v.Errors))
+            {
+                <li>@error.ErrorMessage</li>
+            }
+        </ul>
+    </div>
+}
+
+<p class="nota-pie">
+    Transfiere un código de equipo marcador de su titular actual —si tiene uno— a otro
+    trabajador. La asignación anterior se cierra el día previo a la fecha efectiva y se
+    conserva en el historial; no se borra nada.
+</p>
+
+<form method="post" asp-action="PrevisualizarReasignacionMarcador">
+    @Html.AntiForgeryToken()
+
+    <div class="tarjeta">
+        <h2>Código y receptor</h2>
+        <div class="rejilla">
+            <div class="campo">
+                <label asp-for="EquipoId">Equipo marcador</label>
+                <select asp-for="EquipoId" class="select-buscable">
+                    <option value="">Seleccione</option>
+                    @foreach (var equipo in Model.Equipos)
+                    {
+                        <option value="@equipo.Id">@equipo.Codigo · @equipo.Nombre</option>
+                    }
+                </select>
+                <span class="error-campo" asp-validation-for="EquipoId"></span>
+            </div>
+
+            <div class="campo">
+                <label asp-for="Codigo">Código biométrico</label>
+                <input asp-for="Codigo" maxlength="30" />
+                <span class="error-campo" asp-validation-for="Codigo"></span>
+            </div>
+
+            <div class="campo">
+                <label asp-for="ReceptorBusqueda">Trabajador receptor (documento, apellidos o nombres)</label>
+                <input asp-for="ReceptorBusqueda" />
+                <span class="error-campo" asp-validation-for="ReceptorBusqueda"></span>
+            </div>
+
+            <div class="campo">
+                <label asp-for="FechaEfectiva">Fecha efectiva</label>
+                <input asp-for="FechaEfectiva" type="date" />
+                <span class="error-campo" asp-validation-for="FechaEfectiva"></span>
+                <p class="nota-pie">Hoy o una fecha futura. Es el primer día de vigencia del receptor.</p>
+            </div>
+        </div>
+    </div>
+
+    <div class="acciones">
+        <button type="submit" class="boton boton-primario">Previsualizar</button>
+    </div>
+</form>
+
+@if (Model.Previsualizacion is { } previsualizacion)
+{
+    <div class="tarjeta">
+        <h2>Previsualización</h2>
+        <p>
+            Código <strong>@previsualizacion.Codigo</strong> del equipo
+            <strong>@previsualizacion.EquipoNombre</strong>.
+        </p>
+
+        @if (previsualizacion.TitularActualId is not null)
+        {
+            <p>
+                Titular actual: <strong>@previsualizacion.TitularActualNombre</strong>.
+                Su asignación quedará cerrada el
+                @previsualizacion.FechaFinAsignacionAnterior?.ToString("dd/MM/yyyy").
+            </p>
+        }
+        else
+        {
+            <p>Este código no tiene titular vigente.</p>
+        }
+
+        <p>
+            Receptor: <strong>@previsualizacion.ReceptorNombre</strong>, desde el
+            @previsualizacion.FechaEfectiva.ToString("dd/MM/yyyy").
+        </p>
+
+        @if (previsualizacion.Advertencias.Count > 0)
+        {
+            <ul>
+                @foreach (var advertencia in previsualizacion.Advertencias)
+                {
+                    <li>@advertencia</li>
+                }
+            </ul>
+        }
+
+        @if (!previsualizacion.PermiteConfirmar)
+        {
+            <div class="aviso aviso-error" role="alert">@previsualizacion.MotivoBloqueo</div>
+        }
+        else
+        {
+            <form method="post" asp-action="ConfirmarReasignacionMarcador">
+                @Html.AntiForgeryToken()
+                <input type="hidden" asp-for="EquipoId" />
+                <input type="hidden" asp-for="Codigo" />
+                <input type="hidden" asp-for="TrabajadorReceptorId" />
+                <input type="hidden" asp-for="FechaEfectiva" />
+                <input type="hidden" asp-for="Huella" />
+
+                <div class="acciones">
+                    <button type="submit" class="boton boton-primario">Confirmar reasignación</button>
+                </div>
+            </form>
+        }
+    </div>
+}

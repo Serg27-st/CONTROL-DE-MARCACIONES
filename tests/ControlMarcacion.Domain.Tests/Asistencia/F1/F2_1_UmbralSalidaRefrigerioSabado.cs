@@ -1,4 +1,5 @@
 using ControlMarcacion.Domain.Asistencia;
+using ControlMarcacion.Domain.Justificaciones;
 using Shouldly;
 using Xunit;
 
@@ -25,36 +26,31 @@ public class F2_1_UmbralSalidaRefrigerioSabado
     // F2.1-01 ----------------------------------------------------------
 
     [Fact]
-    public void F2_1_01_salida_14_59_descuenta_refrigerio_por_ventana_umbral_desactivado()
+    public void F2_1_01_salida_14_59_omite_refrigerio_aunque_exista_ventana()
     {
-        // F2.1.2-cierre: UmbralSalidaRefrigerio queda sin efecto automático. La ventana
-        // 11:00–11:45 del turno sigue aplicando el descuento aunque la salida sea ≤ 15:00.
-        // La corrección a 0 min se hace vía AjusteRefrigerio, no por salida temprana.
         var r = Calcular(
             new DateTime(2026, 7, 4, 7, 0, 0),
             new DateTime(2026, 7, 4, 14, 59, 0));
 
-        r.MinutosTrabajados.ShouldBe(434);
+        r.MinutosTrabajados.ShouldBe(479);
         r.MinutosOrdinarios.ShouldBe(0);
         r.MinutosExtra25.ShouldBe(120);
-        r.MinutosExtra35.ShouldBe(314);
+        r.MinutosExtra35.ShouldBe(359);
         r.MinutosSalidaAnticipada.ShouldBe(0);
     }
 
     // F2.1-02 ----------------------------------------------------------
 
     [Fact]
-    public void F2_1_02_salida_15_00_descuenta_refrigerio_umbral_desactivado()
+    public void F2_1_02_salida_exactamente_en_el_umbral_omite_refrigerio()
     {
-        // Ya no se aplica supresión automática por salida ≤ 15:00. Si corresponde, se
-        // corrige con AjusteRefrigerio manual (F2.1.2).
         var r = Calcular(
             new DateTime(2026, 7, 4, 7, 0, 0),
             new DateTime(2026, 7, 4, 15, 0, 0));
 
-        r.MinutosTrabajados.ShouldBe(435);
+        r.MinutosTrabajados.ShouldBe(480);
         r.MinutosExtra25.ShouldBe(120);
-        r.MinutosExtra35.ShouldBe(315);
+        r.MinutosExtra35.ShouldBe(360);
         r.MinutosSalidaAnticipada.ShouldBe(0);
     }
 
@@ -69,12 +65,51 @@ public class F2_1_UmbralSalidaRefrigerioSabado
 
         // brutos=481, refrigerio=45 (salida > 15:00), trabajados=436.
         // Entre salida 15:00 (480 trabajados reconocidos) y 15:01 (436) hay un salto de
-        // 44 minutos reconocidos — punto de validación con Planillas.
+        // 44 minutos reconocidos, aprobado por GCA en F6-R1.1.
         r.MinutosTrabajados.ShouldBe(436);
         r.MinutosOrdinarios.ShouldBe(0);
         r.MinutosExtra25.ShouldBe(120);
         r.MinutosExtra35.ShouldBe(316);
         r.MinutosSalidaAnticipada.ShouldBe(0);
+    }
+
+    [Fact]
+    public void F6_R1_1_salida_superior_al_fin_de_SAB_descuenta_completo_aunque_la_ventana_se_cumpla_parcialmente()
+    {
+        var turno = F1_FixturesTurnos.DiuSabadoExtraordinario();
+        turno.HoraFin = new TimeOnly(15, 0);
+        turno.MinutosGraciaSalida = 5;
+        var r = CalculadoraTareo.Calcular(F1_FixturesTurnos.Entrada(
+            Sabado, turno,
+            marcaciones: [Sabado.ToDateTime(new(11, 30)), Sabado.ToDateTime(new(15, 1))]));
+
+        r.MinutosTrabajados.ShouldBe(166);
+        r.MinutosOrdinarios.ShouldBe(0);
+        r.MinutosExtra25.ShouldBe(120);
+        r.MinutosExtra35.ShouldBe(46);
+    }
+
+    [Fact]
+    public void F6_R1_1_usa_el_umbral_y_descuento_del_turno_y_respeta_el_ajuste_en_salida_regularizada()
+    {
+        var turno = F1_FixturesTurnos.DiuSabadoExtraordinario();
+        turno.UmbralSalidaRefrigerio = new TimeOnly(14, 30);
+        turno.MinutosRefrigerio = 30;
+        turno.HoraFinRefrigerio = new TimeOnly(11, 30);
+        var entrada = new EntradaCalculo
+        {
+            Fecha = Sabado,
+            Turno = turno,
+            Marcaciones = [Sabado.ToDateTime(new(7, 0))],
+            Justificacion = new JustificacionAplicable
+            {
+                Id = 1, Tipo = TipoJustificacion.MarcacionRegularizada,
+                Motivo = "Salida verificada", SalidaRegularizada = Sabado.ToDateTime(new(14, 45))
+            }
+        };
+
+        CalculadoraTareo.Calcular(entrada).MinutosTrabajados.ShouldBe(435);
+        CalculadoraTareo.Calcular(entrada with { AjusteRefrigerioMinutos = 10 }).MinutosTrabajados.ShouldBe(455);
     }
 
     // F2.1-04 ----------------------------------------------------------

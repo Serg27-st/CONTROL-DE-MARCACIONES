@@ -194,6 +194,14 @@ public sealed record EntradaCalculo
     public bool EsFeriado { get; init; }
 
     /// <summary>
+    /// El día siguiente a <see cref="Fecha"/> es feriado (nacional o de la planta). Solo cambia
+    /// el resultado de una jornada que cruza medianoche: los minutos posteriores a las 00:00
+    /// que caen dentro del feriado van al 100 % aunque la jornada se imputa a su fecha de
+    /// inicio (F6-R3.2).
+    /// </summary>
+    public bool EsFeriadoDiaSiguiente { get; init; }
+
+    /// <summary>
     /// Justificación aplicable a este día, si existe.
     /// </summary>
     /// <remarks>
@@ -235,12 +243,13 @@ public sealed record ResultadoCalculo
     /// <remarks>
     /// Es derivado: ya se persisten el total físico y las categorías ordinario/HE25/HE35;
     /// su remanente conserva el HE100. Así el cruce sábado→domingo no obliga a partir la
-    /// jornada ni a cambiar el esquema.
+    /// jornada ni a cambiar el esquema. Desde F6-R3.2 es el remanente en todos los casos:
+    /// un día no laborable guarda 0/0/0 (todo HE100), y una jornada que cruza medianoche
+    /// entre un día laborable y un feriado guarda en ordinario/25/35 solo los minutos que
+    /// caen fuera del feriado.
     /// </remarks>
     public int MinutosExtra100 =>
-        TipoDiaNoLaborable != TipoDiaNoLaborable.Ninguno
-            ? MinutosTrabajados
-            : Math.Max(0, MinutosTrabajados - MinutosOrdinarios - MinutosExtra25 - MinutosExtra35);
+        Math.Max(0, MinutosTrabajados - MinutosOrdinarios - MinutosExtra25 - MinutosExtra35);
 
     public int MinutosNocturnos { get; init; }
 
@@ -258,6 +267,16 @@ public sealed record ResultadoCalculo
 
     /// <summary>Minutos de sobretiempo al 35 % que cayeron dentro de la franja nocturna.</summary>
     public int MinutosExtra35Nocturnos { get; init; }
+
+    /// <summary>
+    /// Minutos nocturnos (22:00–06:00) que caen dentro del tramo al 100 %: la intersección exacta
+    /// nocturnos ∩ HE100, con el refrigerio descontado donde realmente ocurre (F6-R3.4).
+    /// </summary>
+    /// <remarks>
+    /// Nulo cuando el día no tiene HE100 o cuando el resultado no sale de <c>Jornada</c> (ausencias
+    /// que pagan jornada plana): en ese caso la proyección usa su derivación histórica.
+    /// </remarks>
+    public int? MinutosExtra100Nocturnos { get; init; }
 
     public int MinutosTardanza { get; init; }
 
@@ -374,7 +393,7 @@ public static class CalculadoraTareo
         // resultado conserva qué decía el marcador y qué lo modificó, que es exactamente lo
         // que hace auditable al sistema.
         var resultado = entrada.Justificacion is { } justificacion
-            ? Aplicar(justificacion, baseCalculo, entrada.Turno, entrada.Fecha)
+            ? Aplicar(justificacion, baseCalculo, entrada.Turno, entrada.Fecha, entrada.AjusteRefrigerioMinutos, entrada)
             : baseCalculo;
 
         // Las incidencias se resuelven DESPUÉS de la justificación: manda el resultado que
@@ -722,6 +741,8 @@ public static class CalculadoraTareo
             SalidaReal = fin,
             MinutosTrabajados = minutos,
             MinutosNocturnos = MinutosEnFranjaNocturna(inicio, fin),
+            // Todo lo trabajado en un descanso programado es 100 %: sus nocturnos también.
+            MinutosExtra100Nocturnos = MinutosEnFranjaNocturna(inicio, fin),
             TipoDiaNoLaborable = tipo,
             EsDescansoProgramado = true,
             CoincidenciaFeriadoDescanso = coincidencia,
@@ -755,7 +776,9 @@ public static class CalculadoraTareo
         JustificacionAplicable justificacion,
         ResultadoCalculo calculo,
         Turno? turno,
-        DateOnly fecha)
+        DateOnly fecha,
+        int? ajusteRefrigerioMinutos,
+        EntradaCalculo entradaOriginal)
     {
         var estadoAnterior = calculo.Estado.ToString();
 
@@ -773,6 +796,10 @@ public static class CalculadoraTareo
                     MinutosOrdinarios = justificacion.PagaJornadaOrdinaria && turno is not null
                         ? turno.MinutosJornadaOrdinaria
                         : calculo.MinutosOrdinarios,
+                    // Una jornada pagada plana ya no tiene tramo al 100 %: vuelve a la derivación histórica.
+                    MinutosExtra100Nocturnos = justificacion.PagaJornadaOrdinaria && turno is not null
+                        ? null
+                        : calculo.MinutosExtra100Nocturnos,
                     MinutosTardanza = 0,
                     MinutosSalidaAnticipada = 0,
                     JustificacionId = justificacion.Id,
@@ -801,10 +828,12 @@ public static class CalculadoraTareo
                     (c, restante) => c with { MinutosSalidaAnticipada = restante }),
 
             TipoJustificacion.PermisoParcial =>
-                AplicarPermisoParcial(justificacion, calculo, turno, fecha, estadoAnterior),
+                AplicarPermisoParcial(justificacion, calculo, turno, fecha, estadoAnterior, entradaOriginal),
 
             TipoJustificacion.MarcacionRegularizada =>
-                AplicarRegularizacion(justificacion, calculo, turno, fecha, estadoAnterior),
+                AplicarRegularizacion(
+                    justificacion, calculo, turno, fecha, estadoAnterior, ajusteRefrigerioMinutos,
+                    entradaOriginal.EsFeriadoDiaSiguiente),
 
             _ => calculo
         };
@@ -842,7 +871,9 @@ public static class CalculadoraTareo
         ResultadoCalculo calculo,
         Turno? turno,
         DateOnly fecha,
-        string estadoAnterior)
+        string estadoAnterior,
+        int? ajusteRefrigerioMinutos,
+        bool esFeriadoDiaSiguiente)
     {
         var entrada = justificacion.EntradaRegularizada ?? calculo.EntradaReal;
         var salida = justificacion.SalidaRegularizada ?? calculo.SalidaReal;
@@ -897,8 +928,14 @@ public static class CalculadoraTareo
             };
         }
 
+        var ajusteSabado = UsaUmbralDeSabado(turno, fecha, calculo.TipoDiaNoLaborable)
+            ? ajusteRefrigerioMinutos : null;
         var recalculado = Jornada(
-            new EntradaCalculo { Fecha = fecha, Turno = turno },
+            new EntradaCalculo
+            {
+                Fecha = fecha, Turno = turno, AjusteRefrigerioMinutos = ajusteSabado,
+                EsFeriadoDiaSiguiente = esFeriadoDiaSiguiente
+            },
             turno,
             [entrada.Value, salida.Value],
             [entrada.Value, salida.Value],
@@ -955,6 +992,8 @@ public static class CalculadoraTareo
     /// dos horas deja el día con la jornada realmente marcada, no con la jornada completa.
     /// Si GCA paga esas horas, es una regla de negocio que hay que confirmar antes de
     /// escribirla: inventarla aquí sería pagar tiempo que nadie autorizó pagar.
+    /// La única excepción confirmada por GCA es la <b>movilidad empresarial autorizada</b>
+    /// (<see cref="ComportamientoAusencia.MovilidadEmpresarial"/>): ver <see cref="AcreditarMovilidad"/>.
     /// </para>
     /// <para>
     /// Sin ventana —una justificación de este tipo creada a mano, que hoy el alta rechaza—
@@ -967,7 +1006,8 @@ public static class CalculadoraTareo
         ResultadoCalculo calculo,
         Turno? turno,
         DateOnly fecha,
-        string estadoAnterior)
+        string estadoAnterior,
+        EntradaCalculo entradaOriginal)
     {
         if (turno is null
             || justificacion.InicioPermiso is not { } horaInicio
@@ -1003,6 +1043,21 @@ public static class CalculadoraTareo
             ? MinutosEnComun(desdePermiso, hastaPermiso, salidaReal, finTurno)
             : 0;
 
+        // Movilidad empresarial autorizada (regla GCA): el retraso que cubre la autorización no
+        // solo se perdona, se ACREDITA como tiempo ordinario desde el inicio teórico. Es el único
+        // tipo de permiso que lo hace; el resto sigue sin acreditar minutos (ver arriba).
+        if (justificacion.Comportamiento == ComportamientoAusencia.MovilidadEmpresarial
+            && descuentoTardanza > 0
+            && calculo.EntradaReal is { } entradaMarcada
+            && calculo.SalidaReal is { } salidaMarcada
+            && !calculo.EsDescansoProgramado
+            && calculo.TipoDiaNoLaborable == TipoDiaNoLaborable.Ninguno)
+        {
+            return AcreditarMovilidad(
+                justificacion, calculo, turno, entradaOriginal, estadoAnterior,
+                (horaInicio, horaFin), entradaMarcada, salidaMarcada, descuentoTardanza, descuentoSalida);
+        }
+
         var tardanza = Math.Max(0, calculo.MinutosTardanza - descuentoTardanza);
         var salidaAnticipada = Math.Max(0, calculo.MinutosSalidaAnticipada - descuentoSalida);
 
@@ -1026,6 +1081,57 @@ public static class CalculadoraTareo
             Observacion =
                 $"{calculo.Observacion} PERMISO PARCIAL de {horaInicio:HH:mm} a " +
                 $"{horaFin:HH:mm}: {detalle}. {justificacion.Motivo}."
+        };
+    }
+
+    /// <summary>
+    /// Acredita como jornada los minutos de retraso que cubre una movilidad empresarial autorizada.
+    /// </summary>
+    /// <remarks>
+    /// La jornada pasa por <see cref="Jornada"/>, el mismo camino que cualquier otro día, con la
+    /// entrada corrida tantos minutos como cubre la autorización (nunca antes del inicio del turno:
+    /// el cruce de intervalos ya lo garantiza). No hay una segunda aritmética ni se inventa una
+    /// marcación: <c>EntradaReal</c> y <c>SalidaReal</c> conservan lo que dijo el equipo y la
+    /// observación declara la acreditación. Es idempotente —se recalcula siempre desde las marcas
+    /// crudas— y, como hay una sola justificación por día, los minutos no se acreditan dos veces.
+    /// </remarks>
+    private static ResultadoCalculo AcreditarMovilidad(
+        JustificacionAplicable justificacion,
+        ResultadoCalculo calculo,
+        Turno turno,
+        EntradaCalculo entradaOriginal,
+        string estadoAnterior,
+        (TimeOnly Inicio, TimeOnly Fin) ventana,
+        DateTime entradaMarcada,
+        DateTime salidaMarcada,
+        int minutosAcreditados,
+        int descuentoSalida)
+    {
+        var entradaEfectiva = entradaMarcada.AddMinutes(-minutosAcreditados);
+        var recalculado = Jornada(
+            entradaOriginal,
+            turno,
+            [entradaEfectiva, salidaMarcada],
+            [entradaEfectiva, salidaMarcada],
+            calculo.TipoDiaNoLaborable,
+            etiqueta: null);
+
+        return recalculado with
+        {
+            EntradaReal = calculo.EntradaReal,
+            SalidaReal = calculo.SalidaReal,
+            MinutosSalidaAnticipada = Math.Max(0, recalculado.MinutosSalidaAnticipada - descuentoSalida),
+            TipoIncidencia = calculo.TipoIncidencia,
+            RequiereValidacion = calculo.RequiereValidacion,
+            MarcacionesFueraVentana = calculo.MarcacionesFueraVentana,
+            JustificacionId = justificacion.Id,
+            EstadoAnterior = estadoAnterior,
+            Observacion =
+                $"{calculo.Observacion} MOVILIDAD EMPRESARIAL autorizada de {ventana.Inicio:HH:mm} a " +
+                $"{ventana.Fin:HH:mm}: se acreditan {minutosAcreditados} min de retraso como jornada " +
+                $"desde el inicio del turno; la entrada del equipo ({entradaMarcada:HH:mm}) se conserva. " +
+                $"Resultado: {recalculado.MinutosTrabajados} min efectivos y " +
+                $"{recalculado.MinutosTardanza} min de tardanza. {justificacion.Motivo}."
         };
     }
 
@@ -1132,9 +1238,10 @@ public static class CalculadoraTareo
         // separadas por 40 segundos llegan las dos.
         var entradaReal = marcaciones[0];
         var salidaReal = marcaciones[^1];
+        var sabadoConUmbral = UsaUmbralDeSabado(turno, entrada.Fecha, tipoDiaNoLaborable);
         var esRegimenRotativoSemanal =
             entrada.EsTrabajoProgramadoEnRotacion
-            && turno.DiasAplicables == DiasSemana.Todos;
+            && turno.DiasAplicables == DiasSemana.Todos && !sabadoConUmbral;
 
         // El domingo es descanso semanal aunque el turno (DOM1/DOM2) lo declare aplicable:
         // trabajado, todo va al 100 % (VIG-DOM-01). Va aquí para cubrir también la jornada
@@ -1171,7 +1278,7 @@ public static class CalculadoraTareo
             ? Math.Min(Math.Min(retrasoBruto, turno.MinutosTolerancia), colaReal)
             : 0;
 
-        var salidaEnGracia = salidaReal > finTurno
+        var salidaEnGracia = !sabadoConUmbral && salidaReal > finTurno
                              && salidaReal <= finTurno.AddMinutes(turno.MinutosGraciaSalida)
                              && inicioComputo < finTurno
                              && minutosRecuperados == 0;
@@ -1184,9 +1291,26 @@ public static class CalculadoraTareo
         // sábado ni domingo (todo es extra desde el primer minuto) ni a feriados.
         var minutosBajoUmbral = 0;
 
-        if (!salidaEnGracia
-            && tipoDiaNoLaborable == TipoDiaNoLaborable.Ninguno
+        // F6-R3.2: jornada que inicia en feriado y sigue en un día hábil. Sus minutos de después
+        // de las 00:00 se clasifican como los de ese día (también el umbral de 15 min).
+        var inicioDiaSiguiente = entrada.Fecha.AddDays(1).ToDateTime(TimeOnly.MinValue);
+        var diaSiguienteEsHabil = !entrada.EsFeriadoDiaSiguiente
+            && !(inicioDiaSiguiente.DayOfWeek == DayOfWeek.Sunday && !esRegimenRotativoSemanal);
+        var feriadoSeguidoDeDiaHabil = tipoDiaNoLaborable == TipoDiaNoLaborable.Feriado
+            && diaSiguienteEsHabil;
+        var umbralAplicaEnElTramoFinal = feriadoSeguidoDeDiaHabil
+            && salidaReal > inicioDiaSiguiente
             && (esRegimenRotativoSemanal
+                || inicioDiaSiguiente.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday));
+
+        // El umbral no recorta lo que cae dentro de un feriado: ahí todo minuto va al 100 %.
+        var colaDentroDeFeriado = entrada.EsFeriadoDiaSiguiente && salidaReal > inicioDiaSiguiente;
+
+        if (!salidaEnGracia
+            && ((tipoDiaNoLaborable == TipoDiaNoLaborable.Ninguno && !colaDentroDeFeriado)
+                || umbralAplicaEnElTramoFinal)
+            && (esRegimenRotativoSemanal
+                || umbralAplicaEnElTramoFinal
                 || entrada.Fecha.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday))
             && salidaReal > finTurno
             && inicioComputo < finTurno)
@@ -1215,19 +1339,7 @@ public static class CalculadoraTareo
         // refrigerio al tramo real donde cae (ordinario, HE25/HE35, trabajo en descanso,
         // nocturno). Sin ventana, el motor cae al descuento escalar previo, que es lo que
         // conservan los turnos históricos.
-        var refrigerio = RefrigerioDeJornada(turno, entrada.Fecha);
-
-        // F2.1.2-cierre: el umbral `UmbralSalidaRefrigerio` queda SIN efecto automático en
-        // el motor. La política de GCA pasó de "automático por salida ≤ 15:00" a "edición
-        // directa autorizada por coordinador/admin" vía `AjusteRefrigerio`. El campo del
-        // turno se conserva como referencia para la revisión manual, pero no modifica el
-        // cálculo. El ajuste explícito del día sigue teniendo precedencia.
-        const bool umbralSuprimeRefrigerio = false;
-
-        // Cuando el umbral suprime el refrigerio, también se suprime su ventana para el
-        // resto del reparto y para el cómputo nocturno — de lo contrario la ventana seguiría
-        // descontando los 45 minutos del tramo y volvería a aparecer el descuento.
-        var refrigerioActivo = umbralSuprimeRefrigerio ? null : refrigerio;
+        var refrigerioActivo = RefrigerioDeJornada(turno, entrada.Fecha);
 
         // F2.1.2: ajuste manual autorizado. Reemplaza el descuento automático (escalar o
         // ventana) por el valor exacto que el coordinador registró. La ventana se desactiva
@@ -1239,20 +1351,58 @@ public static class CalculadoraTareo
             refrigerioEnJornada = Math.Clamp(ajuste, 0, 45);
             refrigerioActivo = null;
         }
+        else if (sabadoConUmbral)
+        {
+            var umbral = entrada.Fecha.ToDateTime(turno.UmbralSalidaRefrigerio!.Value);
+            refrigerioEnJornada = salidaReal <= umbral ? 0 : turno.MinutosRefrigerio;
+            // La ventana ubica el descuento completo solo cuando está íntegra dentro de la jornada.
+            if (refrigerioEnJornada == 0 || refrigerioActivo is { } ventana
+                && MinutosEnComun(inicioComputo, finComputo, ventana.Inicio, ventana.Fin) != refrigerioEnJornada)
+            {
+                refrigerioActivo = null;
+            }
+        }
         else
         {
-            refrigerioEnJornada = umbralSuprimeRefrigerio
-                ? 0
-                : refrigerioActivo is { } r
-                    ? MinutosEnComun(inicioComputo, finComputo, r.Inicio, r.Fin)
-                    : turno.MinutosRefrigerio;
+            refrigerioEnJornada = refrigerioActivo is { } r
+                ? MinutosEnComun(inicioComputo, finComputo, r.Inicio, r.Fin)
+                : turno.MinutosRefrigerio;
         }
 
         var trabajados = Math.Max(0, brutos - refrigerioEnJornada);
 
-        var (ordinarios, extras, reparto) = Repartir(
-            entrada.Fecha, turno, inicioComputo, finComputo, trabajados,
-            tipoDiaNoLaborable, esRegimenRotativoSemanal, refrigerioActivo);
+        // F6-R3.2: una jornada que cruza medianoche entre un día laborable y un feriado (o al
+        // revés) se reparte por tramo calendario, igual que el sábado→domingo. La fila sigue en
+        // la fecha de inicio y no se duplica ni un minuto: lo que cae dentro del feriado va al
+        // 100 % (remanente) y lo demás se clasifica como lo haría el turno ese día. El sábado
+        // extraordinario ya tiene su propio reparto por tramos, así que queda fuera.
+        var cruzaMedianoche = finComputo > inicioDiaSiguiente;
+        var laborableSeguidoDeFeriado = tipoDiaNoLaborable == TipoDiaNoLaborable.Ninguno
+            && entrada.EsFeriadoDiaSiguiente
+            && cruzaMedianoche
+            && !(entrada.Fecha.DayOfWeek == DayOfWeek.Saturday && !esRegimenRotativoSemanal);
+        var feriadoSeguidoDeHabil = feriadoSeguidoDeDiaHabil && cruzaMedianoche;
+
+        int ordinarios;
+        int extras;
+        string? reparto;
+        var extrasTerminanEnMedianoche = false;
+
+        if (laborableSeguidoDeFeriado || feriadoSeguidoDeHabil)
+        {
+            (ordinarios, extras, reparto, extrasTerminanEnMedianoche) = RepartirCruceDeFeriado(
+                entrada.Fecha, turno, inicioComputo, finComputo, inicioDiaSiguiente, trabajados,
+                esRegimenRotativoSemanal, refrigerioActivo, refrigerioEnJornada,
+                feriadoSeguidoDeHabil);
+        }
+        else
+        {
+            (ordinarios, extras, reparto) = Repartir(
+                entrada.Fecha, turno, inicioComputo, finComputo, trabajados,
+                tipoDiaNoLaborable, esRegimenRotativoSemanal, refrigerioActivo,
+                refrigerioEnJornada);
+        }
+
         var extra25 = Math.Min(extras, MinutosExtraAlVeinticinco);
         var extra35 = extras - extra25;
 
@@ -1269,6 +1419,16 @@ public static class CalculadoraTareo
         {
             salidaAnticipada = 0;
         }
+
+        // D-04: en descanso semanal trabajado no hay obligación de completar la jornada del
+        // turno, así que cerrar antes de su fin teórico no es una infracción: antes salía, p. ej.,
+        // 261 min de «salida anticipada» en un domingo 07:00–13:00. Solo informativo: no cambia
+        // ninguna hora reconocida. Feriado y tardanza se dejan como estaban (ver informe F6-R3).
+        if (tipoDiaNoLaborable == TipoDiaNoLaborable.DescansoSemanal)
+        {
+            salidaAnticipada = 0;
+        }
+
         var nocturnosFisicos = MinutosEnFranjaNocturna(inicioComputo, finComputo);
         var refrigerioNocturno = refrigerioActivo is { } rN
             ? MinutosEnFranjaNocturna(rN.Inicio, rN.Fin)
@@ -1284,12 +1444,25 @@ public static class CalculadoraTareo
             && !esRegimenRotativoSemanal;
         var inicioExtras = extrasEmpiezanConLaJornada
             ? inicioComputo
-            : finComputo.AddMinutes(-extras);
+            : extrasTerminanEnMedianoche
+                ? inicioDiaSiguiente.AddMinutes(-extras)
+                : finComputo.AddMinutes(-extras);
         var finExtra25 = inicioExtras.AddMinutes(extra25);
         var finExtras = inicioExtras.AddMinutes(extras);
 
         var extra25Nocturnos = MinutosEnFranjaNocturna(inicioExtras, finExtra25);
         var extra35Nocturnos = MinutosEnFranjaNocturna(finExtra25, finExtras);
+
+        // F6-R3.4: la intersección nocturnos ∩ HE100 sale de los mismos intervalos del reparto. La región al 100 % es
+        // la que dejó Repartir/RepartirCruceDeFeriado (día no laborable completo, cola dentro del feriado, tramo
+        // anterior al feriado, o domingo del cruce sábado→domingo) y el refrigerio se descuenta donde cae su ventana.
+        var extra100 = Math.Max(0, trabajados - ordinarios - extra25 - extra35);
+        var extra100Nocturnos = extra100 == 0
+            ? null
+            : NocturnosAl100(
+                tipoDiaNoLaborable, feriadoSeguidoDeHabil, laborableSeguidoDeFeriado,
+                entrada.Fecha.DayOfWeek == DayOfWeek.Saturday && !esRegimenRotativoSemanal && cruzaMedianoche,
+                inicioComputo, finComputo, inicioDiaSiguiente, refrigerioActivo, nocturnos, extra100);
 
         // En un día no laborable no hay tardanza: no había hora de entrada exigible.
         var estado = tipoDiaNoLaborable != TipoDiaNoLaborable.Ninguno
@@ -1307,6 +1480,7 @@ public static class CalculadoraTareo
             MinutosNocturnos = nocturnos,
             MinutosExtra25Nocturnos = extra25Nocturnos,
             MinutosExtra35Nocturnos = extra35Nocturnos,
+            MinutosExtra100Nocturnos = extra100Nocturnos,
             MinutosTardanza = tardanza,
             MinutosSalidaAnticipada = salidaAnticipada,
             TipoDiaNoLaborable = tipoDiaNoLaborable,
@@ -1317,6 +1491,56 @@ public static class CalculadoraTareo
                 minutosRecuperados, salidaAnticipada, nocturnos, entradaReal < inicioTurno,
                 minutosEnGracia, intermedias, reparto, minutosBajoUmbral)
         };
+    }
+
+    /// <summary>
+    /// Minutos nocturnos (22:00–06:00) dentro del tramo al 100 % de la jornada (F6-R3.4). Nulo si el tramo no se puede
+    /// ubicar con certeza; la proyección usa entonces su derivación histórica.
+    /// </summary>
+    private static int? NocturnosAl100(
+        TipoDiaNoLaborable tipo,
+        bool feriadoSeguidoDeHabil,
+        bool laborableSeguidoDeFeriado,
+        bool sabadoQueEntraAlDomingo,
+        DateTime inicioComputo,
+        DateTime finComputo,
+        DateTime medianoche,
+        (DateTime Inicio, DateTime Fin)? refrigerio,
+        int nocturnosTotales,
+        int extra100)
+    {
+        DateTime desde;
+        DateTime hasta;
+
+        if (tipo != TipoDiaNoLaborable.Ninguno && !feriadoSeguidoDeHabil)
+        {
+            // Día no laborable completo: todo lo trabajado, y por tanto todo lo nocturno, es 100 %.
+            return Math.Min(nocturnosTotales, extra100);
+        }
+
+        if (feriadoSeguidoDeHabil)
+        {
+            (desde, hasta) = (inicioComputo, finComputo < medianoche ? finComputo : medianoche);
+        }
+        else if (laborableSeguidoDeFeriado || sabadoQueEntraAlDomingo)
+        {
+            (desde, hasta) = (inicioComputo > medianoche ? inicioComputo : medianoche, finComputo);
+        }
+        else
+        {
+            return null;
+        }
+
+        var fisicos = MinutosEnFranjaNocturna(desde, hasta);
+        var enRefrigerio = 0;
+
+        if (refrigerio is { } r)
+        {
+            var (a, b) = (r.Inicio > desde ? r.Inicio : desde, r.Fin < hasta ? r.Fin : hasta);
+            enRefrigerio = MinutosEnFranjaNocturna(a, b);
+        }
+
+        return Math.Clamp(fisicos - enRefrigerio, 0, Math.Min(nocturnosTotales, extra100));
     }
 
     /// <summary>
@@ -1348,17 +1572,28 @@ public static class CalculadoraTareo
         int trabajados,
         TipoDiaNoLaborable tipoDiaNoLaborable,
         bool esTrabajoProgramadoEnRotacion,
-        (DateTime Inicio, DateTime Fin)? refrigerio)
+        (DateTime Inicio, DateTime Fin)? refrigerio,
+        int refrigerioEnJornada,
+        bool reglaDeDiaHabil = false)
     {
-        if (fecha.DayOfWeek == DayOfWeek.Sunday && !esTrabajoProgramadoEnRotacion)
+        // `reglaDeDiaHabil` clasifica con la regla del turno en un día hábil aunque la fecha de
+        // inicio sea sábado o domingo: lo usa el reparto de un cruce feriado → día hábil, donde
+        // los minutos de después de las 00:00 pertenecen a otro día (RepartirCruceDeFeriado).
+        if (fecha.DayOfWeek == DayOfWeek.Sunday && !esTrabajoProgramadoEnRotacion && !reglaDeDiaHabil)
         {
             return (0, 0, "domingo: todo el tiempo trabajado va al 100 %");
         }
 
+        // Regla GCA: todo minuto efectivamente trabajado en feriado (o en descanso semanal) es
+        // HE100 desde el primer minuto, igual que el domingo. No hay jornada ordinaria que
+        // cumplir, así que no se reparte en ordinario/25/35: el 100 % se deriva de los trabajados
+        // (<see cref="TareoDiario.MinutosExtra100"/>). Antes se guardaba ordinario hasta la jornada
+        // y los libros lo reclasificaban; el resumen, que suma lo guardado, quedaba distinto.
         if (tipoDiaNoLaborable != TipoDiaNoLaborable.Ninguno)
         {
-            var ordinariosNoLaborable = Math.Min(trabajados, turno.MinutosJornadaOrdinaria);
-            return (ordinariosNoLaborable, trabajados - ordinariosNoLaborable, null);
+            return (0, 0, tipoDiaNoLaborable == TipoDiaNoLaborable.Feriado
+                ? "feriado: todo el tiempo trabajado va al 100 %"
+                : "descanso semanal: todo el tiempo trabajado va al 100 %");
         }
 
         // En una rotación explícita el día programado es ordinario con independencia del
@@ -1371,7 +1606,7 @@ public static class CalculadoraTareo
             return (ordinariosRotacion, trabajados - ordinariosRotacion, null);
         }
 
-        if (fecha.DayOfWeek == DayOfWeek.Saturday && !esTrabajoProgramadoEnRotacion)
+        if (fecha.DayOfWeek == DayOfWeek.Saturday && !esTrabajoProgramadoEnRotacion && !reglaDeDiaHabil)
         {
             var inicioDomingo = fecha.AddDays(1).ToDateTime(TimeOnly.MinValue);
             var finTramoSabado = finComputo < inicioDomingo ? finComputo : inicioDomingo;
@@ -1396,8 +1631,8 @@ public static class CalculadoraTareo
                 // Comportamiento histórico (pre-F2): el escalar global se descuenta del tramo
                 // sábado primero. Se conserva exactamente para no romper los tests existentes
                 // que no definen ventana.
-                extrasSabado = Math.Min(trabajados, minutosSabadoFisico);
-                minutosDomingo = trabajados - extrasSabado;
+                extrasSabado = Math.Max(0, minutosSabadoFisico - refrigerioEnJornada);
+                minutosDomingo = minutosDomingoFisico;
             }
 
             return minutosDomingo == 0
@@ -1411,24 +1646,94 @@ public static class CalculadoraTareo
         var finOrdinario = finComputo < corte ? finComputo : corte;
         var antesDelCorteFisico = Math.Max(0, (int)(finOrdinario - inicioComputo).TotalMinutes);
 
-        int ordinarios;
-
-        if (refrigerio is { } rL)
-        {
-            // F2: proteger el tramo ordinario de que el refrigerio escalar consuma minutos de
-            // sobretiempo. Para 07:00–17:36 con refrigerio dentro del tramo ordinario, el
-            // ordinario efectivo es 621 − 45 = 576 y los 15 min restantes son HE25.
-            var refrigerioEnOrdinario = MinutosEnComun(inicioComputo, finOrdinario, rL.Inicio, rL.Fin);
-            var antesDelCorteEfectivo = Math.Max(0, antesDelCorteFisico - refrigerioEnOrdinario);
-            ordinarios = Math.Min(trabajados, antesDelCorteEfectivo);
-        }
-        else
-        {
-            ordinarios = Math.Min(trabajados, antesDelCorteFisico);
-        }
+        // El refrigerio se descuenta del tramo ordinario antes de topar los ordinarios.
+        // Con ventana declarada se cuenta su cruce físico con [inicioComputo, finOrdinario];
+        // sin ventana —refrigerio escalar— se toma del tramo ordinario primero, hasta el
+        // límite de lo que ese tramo aporta, porque ubicar el descuento fuera transformaría
+        // el refrigerio no remunerado en sobretiempo. Así, DIU 07:00–17:36 pasa de 591/0 a
+        // 576/15 y DIU 07:00–18:57 de 621/51 a 576/96 — el fin teórico separa limpiamente.
+        //
+        // Si el día lleva un ajuste manual de refrigerio (<c>AjusteRefrigerioMinutos</c>),
+        // llega como `refrigerioEnJornada` y `refrigerio` es null: el descuento efectivo
+        // (0–45) se resta del tramo ordinario sin crear HE artificial a partir de minutos
+        // regalados por el ajuste.
+        var refrigerioEnOrdinario = refrigerio is { } rL
+            ? MinutosEnComun(inicioComputo, finOrdinario, rL.Inicio, rL.Fin)
+            : Math.Min(refrigerioEnJornada, antesDelCorteFisico);
+        var antesDelCorteEfectivo = Math.Max(0, antesDelCorteFisico - refrigerioEnOrdinario);
+        var ordinarios = Math.Min(trabajados, antesDelCorteEfectivo);
 
         return (ordinarios, trabajados - ordinarios, null);
     }
+
+    /// <summary>
+    /// Reparte una jornada que cruza medianoche entre un día laborable y un feriado, o entre un
+    /// feriado y un día hábil (F6-R3.2). Reutiliza el reparto por tramos calendario que ya tiene
+    /// el sábado→domingo, sin un segundo motor.
+    /// </summary>
+    /// <remarks>
+    /// La jornada sigue imputada a su fecha de inicio. Los minutos que caen <b>dentro del feriado</b>
+    /// son HE100 y no se guardan: son el remanente <c>trabajados − ordinarios − 25 − 35</c>
+    /// (<see cref="ResultadoCalculo.MinutosExtra100"/>). Los que caen fuera se clasifican con la
+    /// regla del turno en un día hábil —ordinario hasta el fin teórico del turno, sobretiempo
+    /// después, umbral de 15 min incluido—. El refrigerio se descuenta del tramo donde cae su
+    /// ventana; sin ventana, del primer tramo, como en el sábado.
+    /// </remarks>
+    private static (int Ordinarios, int Extras, string Reparto, bool ExtrasTerminanEnMedianoche)
+        RepartirCruceDeFeriado(
+            DateOnly fecha,
+            Turno turno,
+            DateTime inicioComputo,
+            DateTime finComputo,
+            DateTime inicioDiaSiguiente,
+            int trabajados,
+            bool esTrabajoProgramadoEnRotacion,
+            (DateTime Inicio, DateTime Fin)? refrigerio,
+            int refrigerioEnJornada,
+            bool feriadoPrimero)
+    {
+        var finPrimerTramo = finComputo < inicioDiaSiguiente ? finComputo : inicioDiaSiguiente;
+        var fisicoPrimerTramo = Math.Max(0, (int)(finPrimerTramo - inicioComputo).TotalMinutes);
+        var refrigerioPrimerTramo = refrigerio is { } r
+            ? MinutosEnComun(inicioComputo, finPrimerTramo, r.Inicio, r.Fin)
+            : Math.Min(refrigerioEnJornada, fisicoPrimerTramo);
+        var minutosPrimerTramo = Math.Min(trabajados, Math.Max(0, fisicoPrimerTramo - refrigerioPrimerTramo));
+        var minutosSegundoTramo = trabajados - minutosPrimerTramo;
+
+        // La clasificación del turno en un día hábil, sobre la jornada completa.
+        var (ordinariosHabil, extrasHabil, _) = Repartir(
+            fecha, turno, inicioComputo, finComputo, trabajados,
+            TipoDiaNoLaborable.Ninguno, esTrabajoProgramadoEnRotacion, refrigerio, refrigerioEnJornada,
+            reglaDeDiaHabil: feriadoPrimero);
+
+        if (feriadoPrimero)
+        {
+            // Primer tramo (feriado): HE100. Segundo tramo: lo que el turno reconoce como
+            // ordinario después de lo ya consumido, y el resto como sobretiempo.
+            var ordinarios = Math.Min(minutosSegundoTramo, Math.Max(0, ordinariosHabil - minutosPrimerTramo));
+            var extras = minutosSegundoTramo - ordinarios;
+
+            return (ordinarios, extras,
+                $"feriado hasta las 00:00: {minutosPrimerTramo} min al 100 %; desde las 00:00, " +
+                $"{ordinarios} min ordinarios y {extras} min de sobretiempo según el turno",
+                false);
+        }
+
+        // Primer tramo (día laborable): ordinario y sobretiempo del turno. Segundo tramo
+        // (feriado): HE100.
+        var extrasPrimerTramo = Math.Max(0, extrasHabil - minutosSegundoTramo);
+        var ordinariosPrimerTramo = minutosPrimerTramo - extrasPrimerTramo;
+
+        return (ordinariosPrimerTramo, extrasPrimerTramo,
+            $"día laborable hasta las 00:00: {ordinariosPrimerTramo} min ordinarios" +
+            (extrasPrimerTramo > 0 ? $" y {extrasPrimerTramo} min de sobretiempo" : string.Empty) +
+            $"; desde las 00:00 (feriado), {minutosSegundoTramo} min al 100 %",
+            true);
+    }
+
+    private static bool UsaUmbralDeSabado(Turno turno, DateOnly fecha, TipoDiaNoLaborable tipoDia) =>
+        fecha.DayOfWeek == DayOfWeek.Saturday && tipoDia == TipoDiaNoLaborable.Ninguno
+        && turno.AplicaUmbralRefrigerioSabado();
 
     /// <summary>
     /// Intervalo del refrigerio del turno anclado a la jornada que se calcula.
@@ -1497,7 +1802,7 @@ public static class CalculadoraTareo
     /// un turno que empieza a las 19:00 solo genera nocturnidad a partir de las 22:00.
     /// Recorre día a día porque una jornada puede abarcar dos franjas nocturnas.
     /// </remarks>
-    private static int MinutosEnFranjaNocturna(DateTime desde, DateTime hasta)
+    internal static int MinutosEnFranjaNocturna(DateTime desde, DateTime hasta)
     {
         if (hasta <= desde)
         {

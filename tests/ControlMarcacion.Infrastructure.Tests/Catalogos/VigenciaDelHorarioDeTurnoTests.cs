@@ -148,32 +148,190 @@ public sealed class VigenciaDelHorarioDeTurnoTests : IDisposable
     [Fact]
     public async Task Renombrar_el_turno_no_abre_una_version_nueva()
     {
+        // Precondición: el seed de DIU/NOC desde 06/11/2026 crea DOS versiones (histórica
+        // y corregida). Esta prueba fija que renombrar NO agrega una tercera.
+        var versionesAntes = (await VersionesDe(Diurno)).Count;
+
         var actual = await turnos.ObtenerAsync(Diurno, CancellationToken.None);
         actual.ShouldNotBeNull();
 
         await turnos.GuardarAsync(Igual(actual) with { Nombre = "Diurno planta" }, "coordinador", CancellationToken.None);
 
-        (await VersionesDe(Diurno)).Count.ShouldBe(1);
+        (await VersionesDe(Diurno)).Count.ShouldBe(versionesAntes);
     }
 
     /// <summary>
-    /// El horario estaba mal desde el principio: se corrige la versión vigente en sitio en
-    /// vez de abrir otra con vigencia de cero días.
+    /// Corrección retroactiva «desde el mismo inicio de una vigencia»: no se parte, se
+    /// reescribe la vigencia en sitio para no dejar un tramo huérfano de cero días.
     /// </summary>
     [Fact]
-    public async Task Una_fecha_anterior_al_inicio_de_la_version_vigente_la_corrige_en_sitio()
+    public async Task RigeDesde_igual_al_inicio_de_la_vigencia_la_corrige_en_sitio()
     {
+        // El seed de DIU tiene dos versiones: histórica (2000-01-01 → 2026-11-05) y
+        // corregida (2026-11-06 → null). Pedir rigeDesde = 2026-11-06 (inicio de la
+        // vigente actual) reescribe esa versión sin abrir una tercera.
+        var versionesAntes = await VersionesDe(Diurno);
+        var vigente = versionesAntes.Single(v => v.FechaFin is null);
+
         await CambiarHorarioAsync(
             Diurno,
             new TimeOnly(6, 30),
             new TimeOnly(18, 30),
-            rigeDesde: VersionTurno.VigenciaOriginal.AddDays(-1));
+            rigeDesde: vigente.FechaInicio);
 
         var versiones = await VersionesDe(Diurno);
 
-        versiones.Count.ShouldBe(1);
-        versiones[0].HoraInicio.ShouldBe(new TimeOnly(6, 30));
-        versiones[0].FechaInicio.ShouldBe(VersionTurno.VigenciaOriginal);
+        versiones.Count.ShouldBe(versionesAntes.Count);
+        var nuevaVigente = versiones.Single(v => v.FechaFin is null);
+        nuevaVigente.HoraInicio.ShouldBe(new TimeOnly(6, 30));
+        nuevaVigente.FechaInicio.ShouldBe(vigente.FechaInicio);
+    }
+
+    /// <summary>
+    /// Corrección retroactiva «en medio de una vigencia histórica»: se parte en dos. La
+    /// cubierta por <c>rigeDesde</c> se cierra el día previo; se abre una nueva con el
+    /// horario nuevo que termina exactamente donde terminaba la histórica. Las versiones
+    /// posteriores no se tocan.
+    /// </summary>
+    [Fact]
+    public async Task Correccion_retroactiva_parte_una_vigencia_historica_sin_tocar_las_posteriores()
+    {
+        var versionesAntes = await VersionesDe(Diurno);
+        var historica = versionesAntes.Single(v => v.FechaInicio == VersionTurno.VigenciaOriginal);
+        var corregida = versionesAntes.Single(v => v.FechaFin is null);
+        var mitadDeHistorica = new DateOnly(2026, 7, 14);
+
+        // Precondición: la fecha elegida cae dentro de la vigencia histórica y el periodo
+        // laboral correspondiente (julio 2026) está abierto.
+        historica.FechaFin.ShouldNotBeNull();
+        historica.FechaInicio.ShouldBeLessThanOrEqualTo(mitadDeHistorica);
+        historica.FechaFin!.Value.ShouldBeGreaterThanOrEqualTo(mitadDeHistorica);
+
+        await CambiarHorarioAsync(
+            Diurno,
+            new TimeOnly(6, 0),
+            new TimeOnly(18, 0),
+            rigeDesde: mitadDeHistorica);
+
+        var versiones = await VersionesDe(Diurno);
+
+        versiones.Count.ShouldBe(versionesAntes.Count + 1);
+
+        var prefijo = versiones.Single(v => v.Id == historica.Id);
+        prefijo.FechaInicio.ShouldBe(historica.FechaInicio);
+        prefijo.FechaFin.ShouldBe(mitadDeHistorica.AddDays(-1));
+        prefijo.HoraInicio.ShouldBe(historica.HoraInicio);
+
+        var nueva = versiones.Single(v =>
+            v.Id != historica.Id && v.Id != corregida.Id);
+        nueva.FechaInicio.ShouldBe(mitadDeHistorica);
+        nueva.FechaFin.ShouldBe(historica.FechaFin);
+        nueva.HoraInicio.ShouldBe(new TimeOnly(6, 0));
+
+        var futura = versiones.Single(v => v.Id == corregida.Id);
+        futura.FechaInicio.ShouldBe(corregida.FechaInicio);
+        futura.FechaFin.ShouldBe(corregida.FechaFin);
+        futura.HoraInicio.ShouldBe(corregida.HoraInicio);
+    }
+
+    /// <summary>
+    /// Una edición retroactiva no debe sobrescribir los valores de hoy del <c>Turno</c>:
+    /// el catálogo /Turnos sigue mostrando el horario vigente hoy y no el histórico que se
+    /// acaba de corregir.
+    /// </summary>
+    [Fact]
+    public async Task Edicion_retroactiva_no_sobrescribe_el_Turno_con_el_horario_historico()
+    {
+        var versionesAntes = await VersionesDe(Diurno);
+        var corregida = versionesAntes.Single(v => v.FechaFin is null);
+
+        // Horario "de hoy" visible en el catálogo antes de cualquier cambio.
+        var turnoAntes = await turnos.ObtenerAsync(Diurno, CancellationToken.None);
+        turnoAntes.ShouldNotBeNull();
+
+        // Se corrige la vigencia histórica (julio 2026) con un horario distinto del actual.
+        await CambiarHorarioAsync(
+            Diurno,
+            new TimeOnly(6, 0),
+            new TimeOnly(18, 0),
+            rigeDesde: new DateOnly(2026, 7, 14));
+
+        // El Turno expuesto por el servicio sigue mostrando los valores de la versión
+        // vigente hoy (la corregida), no los del tramo histórico recién editado.
+        var turnoDespues = await turnos.ObtenerAsync(Diurno, CancellationToken.None);
+        turnoDespues.ShouldNotBeNull();
+        turnoDespues.HoraInicio.ShouldBe(corregida.HoraInicio);
+        turnoDespues.HoraFin.ShouldBe(corregida.HoraFin);
+        turnoDespues.MinutosJornadaOrdinaria.ShouldBe(corregida.MinutosJornadaOrdinaria);
+    }
+
+    /// <summary>
+    /// Una edición futura (rige desde una fecha posterior a hoy) parte la vigencia actual
+    /// en dos: el tramo que cubre hoy mantiene su horario, el posterior adopta el nuevo.
+    /// </summary>
+    [Fact]
+    public async Task Edicion_futura_parte_la_vigencia_actual_y_no_altera_el_tareo_de_hoy()
+    {
+        var versionesAntes = await VersionesDe(Diurno);
+        var corregida = versionesAntes.Single(v => v.FechaFin is null);
+
+        var dentroDeUnMes = DateOnly.FromDateTime(DateTime.Now).AddMonths(1);
+
+        await CambiarHorarioAsync(
+            Diurno,
+            new TimeOnly(8, 0),
+            new TimeOnly(20, 0),
+            rigeDesde: dentroDeUnMes);
+
+        var versiones = await VersionesDe(Diurno);
+
+        versiones.Count.ShouldBe(versionesAntes.Count + 1);
+
+        var vigenteDeHoy = versiones.Single(v => v.Id == corregida.Id);
+        vigenteDeHoy.FechaInicio.ShouldBe(corregida.FechaInicio);
+        vigenteDeHoy.FechaFin.ShouldBe(dentroDeUnMes.AddDays(-1));
+        vigenteDeHoy.HoraInicio.ShouldBe(corregida.HoraInicio);
+
+        var futura = versiones.Single(v => v.FechaFin is null);
+        futura.FechaInicio.ShouldBe(dentroDeUnMes);
+        futura.HoraInicio.ShouldBe(new TimeOnly(8, 0));
+
+        // El Turno expuesto conserva los valores de hoy, no los del tramo futuro.
+        var turnoDespues = await turnos.ObtenerAsync(Diurno, CancellationToken.None);
+        turnoDespues.ShouldNotBeNull();
+        turnoDespues.HoraInicio.ShouldBe(corregida.HoraInicio);
+        turnoDespues.HoraFin.ShouldBe(corregida.HoraFin);
+    }
+
+    /// <summary>
+    /// Después de una edición retroactiva, las versiones quedan contiguas (sin solapamientos
+    /// ni huecos) y una sola cubre cada fecha calendario.
+    /// </summary>
+    [Fact]
+    public async Task Despues_de_una_correccion_retroactiva_las_versiones_quedan_contiguas()
+    {
+        await CambiarHorarioAsync(
+            Diurno,
+            new TimeOnly(6, 0),
+            new TimeOnly(18, 0),
+            rigeDesde: new DateOnly(2026, 7, 14));
+
+        var versiones = await VersionesDe(Diurno);
+
+        versiones.Count.ShouldBeGreaterThanOrEqualTo(2);
+
+        for (var i = 0; i < versiones.Count - 1; i++)
+        {
+            var actual = versiones[i];
+            var siguiente = versiones[i + 1];
+
+            actual.FechaFin.ShouldNotBeNull(
+                $"la versión {actual.Id} queda cerrada cuando otra la sucede");
+            actual.FechaFin!.Value.AddDays(1).ShouldBe(siguiente.FechaInicio,
+                $"no hay huecos ni solapamientos entre la versión {actual.Id} y la {siguiente.Id}");
+        }
+
+        versiones[^1].FechaFin.ShouldBeNull("exactamente una versión queda abierta");
     }
 
     /// <summary>
@@ -187,11 +345,14 @@ public sealed class VigenciaDelHorarioDeTurnoTests : IDisposable
         periodo.Estado = EstadoPeriodo.Cerrado;
         await contexto.SaveChangesAsync(CancellationToken.None);
 
+        var versionesAntes = (await VersionesDe(Diurno)).Count;
+
         var error = await Should.ThrowAsync<ReglaNegocioException>(() =>
             CambiarHorarioAsync(Diurno, new TimeOnly(8, 0), new TimeOnly(20, 0), rigeDesde: Lunes13));
 
         error.Message.ShouldContain("cerrado");
-        (await VersionesDe(Diurno)).Count.ShouldBe(1);
+        // No se agrega ninguna versión por el intento fallido.
+        (await VersionesDe(Diurno)).Count.ShouldBe(versionesAntes);
     }
 
     /// <summary>

@@ -64,6 +64,38 @@ public sealed partial class PlantasHabilitadasMvcTests
             .ShouldBeEmpty();
     }
 
+    [Fact]
+    public async Task Refrigerio_se_guarda_y_se_muestra_al_reabrir_el_turno()
+    {
+        await using var escenario = await EscenarioMvc.CrearAsync().ConfigureAwait(true);
+        await escenario.IniciarSesionAsync().ConfigureAwait(true);
+
+        var id = await escenario.GuardarTurnoAsync("WEBREF", [1], refrigerio:
+        [
+            new("Datos.ActualizarConfiguracionRefrigerio", "true"),
+            new("Datos.UmbralSalidaRefrigerio", "15:00"),
+            new("Datos.HoraInicioRefrigerio", "12:30"),
+            new("Datos.HoraFinRefrigerio", "13:30")
+        ]).ConfigureAwait(true);
+
+        var edicion = await escenario.LeerFormularioAsync(id).ConfigureAwait(true);
+        edicion.ShouldMatch("name=\"Datos.UmbralSalidaRefrigerio\"[^>]*value=\"15:00");
+        edicion.ShouldMatch("name=\"Datos.HoraInicioRefrigerio\"[^>]*value=\"12:30");
+        edicion.ShouldMatch("name=\"Datos.HoraFinRefrigerio\"[^>]*value=\"13:30");
+
+        await escenario.GuardarTurnoAsync("WEBREF", [1], id, refrigerio:
+        [
+            new("Datos.ActualizarConfiguracionRefrigerio", "true"),
+            new("Datos.UmbralSalidaRefrigerio", ""),
+            new("Datos.HoraInicioRefrigerio", ""),
+            new("Datos.HoraFinRefrigerio", "")
+        ]).ConfigureAwait(true);
+        edicion = await escenario.LeerFormularioAsync(id).ConfigureAwait(true);
+        edicion.ShouldMatch("name=\"Datos.UmbralSalidaRefrigerio\"[^>]*value=\"\"");
+        edicion.ShouldMatch("name=\"Datos.HoraInicioRefrigerio\"[^>]*value=\"\"");
+        edicion.ShouldMatch("name=\"Datos.HoraFinRefrigerio\"[^>]*value=\"\"");
+    }
+
     private static string ExtraerAntiforgery(string html)
     {
         var coincidencia = AntiforgeryRegex().Match(html);
@@ -125,7 +157,8 @@ public sealed partial class PlantasHabilitadasMvcTests
         public async Task<long> GuardarTurnoAsync(
             string codigo,
             IReadOnlyList<long> plantas,
-            long? turnoId = null)
+            long? turnoId = null,
+            IReadOnlyList<KeyValuePair<string, string>>? refrigerio = null)
         {
             var ruta = turnoId is null ? "/Turnos/Editar" : $"/Turnos/Editar/{turnoId}";
             var formulario = await Cliente.GetAsync(ruta).ConfigureAwait(true);
@@ -159,6 +192,7 @@ public sealed partial class PlantasHabilitadasMvcTests
                 new KeyValuePair<string, string>(
                     "Datos.PlantasHabilitadas",
                     planta.ToString(System.Globalization.CultureInfo.InvariantCulture))));
+            valores.AddRange(refrigerio ?? []);
 
             var respuesta = await Cliente.PostAsync(
                     "/Turnos/Guardar",

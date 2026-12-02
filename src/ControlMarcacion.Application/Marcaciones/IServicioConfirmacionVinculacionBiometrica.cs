@@ -9,6 +9,10 @@ public interface IServicioConfirmacionVinculacionBiometrica
     Task<ResultadoConfirmacionBiometricaLote> ConfirmarLoteAsync(
         ConfirmarVinculacionesBiometricasRequest solicitud,
         CancellationToken cancelacion = default);
+
+    Task<PropuestaConfirmacionBiometricaDto> AsignarTrabajadorManualAsync(
+        AsignarTrabajadorManualBiometricoRequest solicitud,
+        CancellationToken cancelacion = default);
 }
 
 public interface IContextoAutorizacionVinculacionBiometrica
@@ -55,6 +59,12 @@ public sealed record ConfirmarVinculacionesBiometricasRequest(
     Guid ConciliacionId,
     int Version,
     IReadOnlyList<long> Decisiones);
+
+public sealed record AsignarTrabajadorManualBiometricoRequest(
+    Guid ConciliacionId,
+    int Version,
+    long DecisionId,
+    long TrabajadorId);
 
 public enum TipoOperacionVinculacionBiometrica
 {

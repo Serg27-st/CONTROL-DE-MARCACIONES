@@ -129,6 +129,38 @@ public sealed class RotacionesVariablesAcceptanceTests
         secuencia.ResolverEn(Ancla.AddDays(2)).Estado.ShouldBe(EstadoProgramacionDiaria.SinProgramacion);
     }
 
+    [Fact]
+    public void Automatica_resuelve_tramo_y_cambios_despues_del_primer_ciclo()
+    {
+        var secuencia = Crear((Diurno, 2), (Nocturno, 1));
+        secuencia.Modalidad = ModalidadProgramacionCuadrilla.Automatica;
+        secuencia.FechaInicio = Ancla.AddDays(1);
+        secuencia.FechaFin = Ancla.AddDays(7);
+
+        secuencia.TurnoEn(Ancla).ShouldBeNull();
+        secuencia.TramoEn(Ancla.AddDays(4)).DiaDentroDelTramo.ShouldBe(1);
+        secuencia.TramoEn(Ancla.AddDays(4)).Tramo.TurnoId.ShouldBe(Diurno);
+        secuencia.ProximosCambios(Ancla.AddDays(4), 5)
+            .ShouldBe([(Ancla.AddDays(5), Nocturno), (Ancla.AddDays(6), Diurno)]);
+        secuencia.TurnoEn(Ancla.AddDays(7)).ShouldBe(Diurno);
+        secuencia.TurnoEn(Ancla.AddDays(8)).ShouldBeNull();
+    }
+
+    [Fact]
+    public void Automatica_constante_no_anuncia_cambios_ni_desborda_el_calendario()
+    {
+        var secuencia = Crear((Diurno, 28));
+        secuencia.Modalidad = ModalidadProgramacionCuadrilla.Automatica;
+        secuencia.FechaAncla = DateOnly.MaxValue.AddDays(-1);
+        secuencia.FechaInicio = secuencia.FechaAncla;
+
+        secuencia.ProximosCambios(DateOnly.MaxValue.AddDays(-2), 3)
+            .ShouldBe([(secuencia.FechaInicio, Diurno)]);
+        secuencia.ProximosCambios(secuencia.FechaInicio, 3).ShouldBeEmpty();
+        secuencia.ProximosCambios(DateOnly.MaxValue, 3).ShouldBeEmpty();
+        secuencia.TurnoEn(DateOnly.MaxValue).ShouldBe(Diurno);
+    }
+
     private static ProgramacionCuadrilla Crear(params (long Turno, int Dias)[] tramos)
     {
         var programacion = new ProgramacionCuadrilla

@@ -91,13 +91,15 @@ minutos trabajados y no inventa una jornada.
 
 ### BD02-D08 — cruce hacia feriado
 
-Se conserva FER-NAC-05: una jornada iniciada en un día laborable no se reclasifica por
-terminar dentro del feriado. El tramo posterior a medianoche conserva la jornada de inicio.
+FER-NAC-05 (modificado en F6-R3.2): la jornada iniciada en un día laborable se imputa a su fecha de
+inicio, pero el tramo posterior a medianoche que cae dentro del feriado se clasifica como HE100. Antes
+el tramo posterior conservaba la clasificación del día de inicio.
 
 ### BD02-D09 — jornada iniciada en feriado
 
-Se conserva FER-NAC-06: una jornada que comienza durante el feriado se trata como trabajo
-iniciado en feriado aunque termine en D+1, sin duplicar minutos físicos.
+FER-NAC-06 (modificado en F6-R3.2): una jornada que comienza durante el feriado se imputa a la fecha del
+feriado; solo lo trabajado dentro del feriado es HE100 y lo que cae en D+1 hábil sigue el turno, sin
+duplicar minutos físicos.
 
 ## 3. Precedencia de clasificación económica
 

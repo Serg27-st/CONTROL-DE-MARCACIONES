@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.IO.Compression;
+using System.Xml.Linq;
 using ClosedXML.Excel;
 using ControlMarcacion.Domain.Comun;
 
@@ -58,9 +60,8 @@ internal static class LectorExcel
     {
         ArgumentNullException.ThrowIfNull(contenido);
 
-        contenido.Position = 0;
-
-        using var libro = new XLWorkbook(contenido);
+        using var preparado = NormalizarFechasIso(contenido);
+        using var libro = new XLWorkbook(preparado);
 
         var hoja = libro.Worksheets.FirstOrDefault()
             ?? throw new ReglaNegocioException("El archivo de Excel no tiene ninguna hoja.");
@@ -135,5 +136,69 @@ internal static class LectorExcel
         }
 
         return celda.GetFormattedString().Trim();
+    }
+
+    // ClosedXML no abre algunas celdas OpenXML t="d" con sufijo Z. Convertir solo esas
+    // celdas a texto deja intactos los seriales y permite que la validación del importador
+    // señale una fecha ISO inválida en su fila, sin abortar todo el libro.
+    private static MemoryStream NormalizarFechasIso(Stream contenido)
+    {
+        contenido.Position = 0;
+        using var origen = new ZipArchive(contenido, ZipArchiveMode.Read, leaveOpen: true);
+        var salida = new MemoryStream();
+        using (var destino = new ZipArchive(salida, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            XNamespace ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+            foreach (var entrada in origen.Entries)
+            {
+                var copia = destino.CreateEntry(entrada.FullName, CompressionLevel.Fastest);
+                using var lectura = entrada.Open();
+                using var escritura = copia.Open();
+                if (!entrada.FullName.StartsWith("xl/worksheets/", StringComparison.Ordinal)
+                    || !entrada.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+                {
+                    lectura.CopyTo(escritura);
+                    continue;
+                }
+
+                var xml = XDocument.Load(lectura);
+                foreach (var celda in xml.Descendants(ns + "c").Where(c => (string?)c.Attribute("t") == "d"))
+                {
+                    var valor = celda.Element(ns + "v");
+                    if (valor is null)
+                    {
+                        continue;
+                    }
+                    var original = valor.Value;
+                    var texto = FechaIso(original, out var fecha)
+                        ? fecha.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)
+                        : original;
+                    celda.SetAttributeValue("t", "inlineStr");
+                    valor.Remove();
+                    celda.Add(new XElement(ns + "is", new XElement(ns + "t", texto)));
+                }
+                xml.Save(escritura);
+            }
+        }
+        salida.Position = 0;
+        return salida;
+    }
+
+    private static bool FechaIso(string texto, out DateOnly fecha)
+    {
+        fecha = default;
+        if (texto.Length < 10
+            || !DateOnly.TryParseExact(texto[..10], "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out fecha))
+        {
+            return false;
+        }
+        if (texto.Length == 10)
+        {
+            return true;
+        }
+        return DateTimeOffset.TryParseExact(texto,
+            ["yyyy-MM-dd'T'HH:mm:ssK", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK"],
+            CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
     }
 }

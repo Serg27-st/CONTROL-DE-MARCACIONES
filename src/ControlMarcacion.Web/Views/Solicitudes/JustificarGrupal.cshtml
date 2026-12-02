@@ -1,0 +1,214 @@
+@model JustificarGrupalVm
+@{
+    ViewData["Title"] = "Justificación grupal por movilidad";
+    var r = Model.Resultado;
+    var idsEnPagina = r.Elementos.Select(t => t.Id).ToHashSet();
+}
+
+<div class="titulo-pagina">
+    <h1>Justificación grupal por movilidad empresarial</h1>
+    <a class="boton boton-secundario" asp-action="Index">Volver al listado</a>
+</div>
+
+<div class="tarjeta">
+    <p class="subtitulo">
+        Registra y aprueba, en una sola operación, la misma justificación por horas para
+        varios trabajadores — el caso de uso es la movilidad de la empresa que llega tarde
+        y afecta a todo un turno o cuadrilla a la vez. No reemplaza la solicitud individual
+        de <a asp-action="Crear">Nueva solicitud</a>: es la misma regla aplicada de una vez
+        a un grupo, <strong>todo o nada</strong> — si un trabajador no puede justificarse
+        ese día, no se justifica a nadie del grupo.
+    </p>
+
+    @if (!ViewData.ModelState.IsValid)
+    {
+        <div class="aviso aviso-error" role="alert">
+            <strong>Revise lo siguiente antes de continuar:</strong>
+            <ul>
+                @foreach (var error in ViewData.ModelState.Values.SelectMany(v => v.Errors))
+                {
+                    <li>@error.ErrorMessage</li>
+                }
+            </ul>
+        </div>
+    }
+
+    @* Un único formulario GET: filtra el padrón, conserva los datos del permiso y la
+       selección acumulada entre páginas (parámetro "ids") sin tocar el parcial genérico
+       de paginación. *@
+    <form method="get" asp-action="JustificarGrupal" id="form-filtro">
+        <input type="hidden" name="ids" id="ids-acumulados" value="@string.Join(",", Model.TrabajadorIds)" />
+
+        <h2>1. Filtrar el padrón</h2>
+        <div class="rejilla">
+            <div class="campo">
+                <label for="filtro-busqueda">Trabajador</label>
+                <input type="text" id="filtro-busqueda" name="Filtro.Busqueda"
+                       value="@Model.Filtro.Busqueda" placeholder="Documento, apellidos o nombres" />
+            </div>
+
+            <div class="campo">
+                <label for="filtro-planta">Planta</label>
+                <select id="filtro-planta" name="Filtro.PlantaId" class="select-buscable">
+                    <option value="">Todas</option>
+                    @foreach (var p in Model.Plantas)
+                    {
+                        <option value="@p.Id" selected="@(Model.Filtro.PlantaId == p.Id)">@p.Nombre</option>
+                    }
+                </select>
+            </div>
+
+            <div class="campo">
+                <label for="filtro-turno">Turno</label>
+                <select id="filtro-turno" name="Filtro.TurnoId" class="select-buscable">
+                    <option value="">Todos</option>
+                    @foreach (var t in Model.Turnos)
+                    {
+                        <option value="@t.Id" selected="@(Model.Filtro.TurnoId == t.Id)">@t.Nombre</option>
+                    }
+                </select>
+            </div>
+        </div>
+
+        <h2>2. Datos del permiso</h2>
+        <div class="rejilla">
+            <div class="campo">
+                <label for="campo-fecha">Fecha</label>
+                <input type="date" id="campo-fecha" name="Fecha"
+                       value="@Model.Fecha.ToString("yyyy-MM-dd")" />
+            </div>
+
+            <div class="campo">
+                <label for="campo-tipo">Motivo</label>
+                <select id="campo-tipo" name="TipoAusenciaId" class="select-buscable">
+                    <option value="">Seleccione…</option>
+                    @foreach (var t in Model.TiposAusencia)
+                    {
+                        <option value="@t.Id" selected="@(Model.TipoAusenciaId == t.Id)">@t.Nombre</option>
+                    }
+                </select>
+                @if (Model.TiposAusencia.Count == 0)
+                {
+                    <p class="nota-limite">
+                        No hay un tipo de ausencia con comportamiento «Movilidad empresarial»
+                        activo. Créelo en <a asp-controller="TiposAusencia" asp-action="Index">Tipos de ausencia</a>.
+                    </p>
+                }
+            </div>
+
+            <div class="campo">
+                <label for="campo-hora-inicio">Hora desde la que se reconoce el ingreso</label>
+                <input type="time" id="campo-hora-inicio" name="HoraInicio"
+                       value="@Model.HoraInicio?.ToString("HH:mm")" />
+            </div>
+
+            <div class="campo">
+                <label for="campo-hora-fin">Hora hasta la que llega la autorización</label>
+                <input type="time" id="campo-hora-fin" name="HoraFin"
+                       value="@Model.HoraFin?.ToString("HH:mm")" />
+            </div>
+
+            <div class="campo">
+                <label for="campo-motivo">Motivo del grupo</label>
+                <input type="text" id="campo-motivo" name="Motivo" maxlength="500"
+                       value="@Model.Motivo"
+                       placeholder="Ej.: la movilidad contratada llegó 40 minutos tarde." />
+            </div>
+        </div>
+
+        <div class="acciones">
+            <button type="submit" class="boton boton-secundario">Filtrar / recargar</button>
+        </div>
+    </form>
+
+    <h2>3. Seleccionados (<span id="contador-seleccionados">@Model.TrabajadorIds.Count</span>)</h2>
+    @if (Model.Seleccionados.Count == 0)
+    {
+        <p class="texto-suave">Ningún trabajador marcado todavía.</p>
+    }
+    else
+    {
+        <div class="filtros-activos">
+            @foreach (var s in Model.Seleccionados)
+            {
+                <a class="filtro-activo" title="Quitar de la selección"
+                   asp-action="JustificarGrupal"
+                   asp-all-route-data="@Model.RutaFiltrosSinSeleccionado(s.Id)">
+                    @s.Nombre
+                    <span class="filtro-activo-quitar" aria-hidden="true">×</span>
+                </a>
+            }
+        </div>
+    }
+
+    <h2>4. Marcar trabajadores</h2>
+    @if (r.TotalElementos == 0)
+    {
+        <div class="sin-resultados">No hay trabajadores con estos filtros.</div>
+    }
+    else
+    {
+        <form method="post" asp-action="RevisarJustificacionGrupal" id="form-revisar">
+            @Html.AntiForgeryToken()
+            <input type="hidden" name="Filtro.Busqueda" value="@Model.Filtro.Busqueda" />
+            <input type="hidden" name="Filtro.PlantaId" value="@Model.Filtro.PlantaId" />
+            <input type="hidden" name="Filtro.TurnoId" value="@Model.Filtro.TurnoId" />
+            <input type="hidden" name="Pagina" value="@Model.Pagina" />
+            <input type="hidden" name="Fecha" value="@Model.Fecha.ToString("yyyy-MM-dd")" />
+            <input type="hidden" name="TipoAusenciaId" value="@Model.TipoAusenciaId" />
+            <input type="hidden" name="HoraInicio" value="@Model.HoraInicio?.ToString("HH:mm")" />
+            <input type="hidden" name="HoraFin" value="@Model.HoraFin?.ToString("HH:mm")" />
+            <input type="hidden" name="Motivo" value="@Model.Motivo" />
+
+            @* Ids ya marcados en otras páginas del padrón: viajan ocultos para no perderse
+               al pasar de página. Los de esta página los aporta su propia casilla, más
+               abajo, para que destildarla sí los quite. *@
+            @foreach (var id in Model.TrabajadorIds.Where(id => !idsEnPagina.Contains(id)))
+            {
+                <input type="hidden" name="TrabajadorIds" value="@id" />
+            }
+
+            <div class="tabla-contenedor">
+                <table class="tabla">
+                    <thead>
+                        <tr>
+                            <th></th>
+                            <th>Trabajador</th>
+                            <th>Documento</th>
+                            <th>Planta</th>
+                            <th>Turno vigente</th>
+                            <th>ID marcador</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var t in r.Elementos)
+                        {
+                            <tr>
+                                <td>
+                                    <input type="checkbox" name="TrabajadorIds" value="@t.Id"
+                                           checked="@(Model.TrabajadorIds.Contains(t.Id))" />
+                                </td>
+                                <td>@t.ApellidosYNombres</td>
+                                <td>@t.NumeroDocumento</td>
+                                <td>@t.Planta</td>
+                                <td>@(t.TurnoVigente ?? "—")</td>
+                                <td>@(t.IdMarcador ?? "—")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+
+            <partial name="_Paginacion"
+                     model='PaginacionVm.De(r, "JustificarGrupal", "trabajador(es)", Model.RutaFiltros())' />
+
+            <div class="acciones">
+                <button type="submit" class="boton boton-primario">Revisar y confirmar</button>
+            </div>
+        </form>
+    }
+</div>
+
+@section Scripts {
+    <script src="~/js/justificar-grupal.js" asp-append-version="true"></script>
+}

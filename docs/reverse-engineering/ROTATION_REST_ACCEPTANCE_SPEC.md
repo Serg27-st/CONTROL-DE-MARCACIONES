@@ -338,14 +338,15 @@ actual no guarda esa decisión y constituye un gap previo a implementar este con
 
 #### FER-NAC-05 — jornada que cruza hacia feriado
 
-Si la jornada inicia en día laborable y termina dentro del feriado, conserva la
-clasificación de su fecha de inicio. El tramo posterior a medianoche no se reclasifica por
-ese solo cruce.
+Si la jornada inicia en día laborable y termina dentro del feriado, se imputa a su fecha de
+inicio. **Modificado en F6-R3.2 (GCA):** el tramo posterior a medianoche que cae dentro del
+feriado se clasifica como HE100; el tramo anterior sigue la regla del turno.
 
 #### FER-NAC-06 — jornada iniciada en feriado
 
-Si inicia durante el feriado, toda la jornada imputada a esa fecha se evalúa como trabajo
-en feriado, sin duplicar minutos por cruzar al día siguiente.
+Si inicia durante el feriado, la jornada se imputa a esa fecha, sin duplicar minutos por cruzar
+al día siguiente. **Modificado en F6-R3.2 (GCA):** solo lo trabajado dentro del feriado es HE100;
+los minutos posteriores que caen en un día hábil siguen el turno efectivo y su régimen.
 
 #### FER-NAC-07 — clasificación de calendario
 

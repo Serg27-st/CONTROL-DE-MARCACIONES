@@ -11,6 +11,7 @@ using ControlMarcacion.Domain.Normativa;
 using ControlMarcacion.Domain.Reportes;
 using ControlMarcacion.Domain.Solicitudes;
 using ControlMarcacion.Infrastructure.Persistencia.Consultas;
+using ControlMarcacion.Infrastructure.Reportes;
 using Microsoft.EntityFrameworkCore;
 
 namespace ControlMarcacion.Infrastructure.Persistencia.Servicios;
@@ -72,8 +73,6 @@ internal sealed class ServicioReportes(
                 t.Fecha,
                 t.Estado,
                 t.TipoDiaNoLaborable,
-                t.EntradaReal,
-                t.SalidaReal,
                 t.MinutosTrabajados,
                 t.MinutosOrdinarios,
                 t.MinutosExtra25,
@@ -90,46 +89,11 @@ internal sealed class ServicioReportes(
 
         var porTrabajador = tareos.ToLookup(t => t.TrabajadorId);
 
-        // Bono nocturno: es dinero, así que se resuelve aparte de los minutos y día por día,
-        // con el RMV/tasa/sueldo vigentes en la fecha de CADA jornada — no en una fecha fija
-        // del periodo. Ver CalcularBonoNocturnoPorTrabajadorAsync.
-        //
-        // F2.1.1: elegibilidad restringida a jornada ordinaria nocturna. Un sábado
-        // extraordinario con nocturnidad (ordinarios=0, extras=todo) o un feriado trabajado
-        // no generan bono empresarial, aunque tengan minutos en franja 22:00–06:00: la
-        // nocturnidad ahí ya se paga vía HE/HE100 y el piso empresarial es por jornada
-        // regular. Criterios: (a) existe tramo ordinario del día, (b) hay minutos en franja
-        // nocturna, (c) el día no es no laborable (feriado/descanso semanal trabajados
-        // tienen su propia tasa, no bono empresarial).
-        var diasNocturnos = tareos
-            .Where(t => t.MinutosNocturnos > 0
-                        && t.MinutosOrdinarios > 0
-                        && t.TipoDiaNoLaborable == TipoDiaNoLaborable.Ninguno)
-            .Select(t => (t.TrabajadorId, t.Fecha, t.MinutosNocturnos))
-            .ToList();
-
-        var bonoNocturnoPorTrabajador = await CalcularBonoNocturnoPorTrabajadorAsync(
-            diasNocturnos, trabajadores, cancelacion).ConfigureAwait(false);
-
-        // Movilidad: mismo criterio que el tareo final (ArmarFilasTareoAsync) — días
-        // asistidos (marcación real de entrada Y salida, Puntual o Tardanza; NO
-        // MinutosTrabajados > 0, que también se rellena en vacaciones justificadas) por la
-        // tarifa vigente al último día del alcance.
-        var valorMovilidadDiaria = ResolverVigente(
-            await ObtenerParametroLegalAsync(TipoParametroLegal.ValorMovilidadDiaria, cancelacion)
-                .ConfigureAwait(false),
-            rango.Hasta,
-            "el valor de movilidad diaria");
-
         return
         [
             .. trabajadores.Select(trabajador =>
             {
                 var dias = porTrabajador[trabajador.Id];
-
-                var diasAsistidos = dias.Count(d =>
-                    d.EntradaReal != null && d.SalidaReal != null
-                    && (d.Estado == EstadoTareo.Puntual || d.Estado == EstadoTareo.Tardanza));
 
                 return new ResumenTareoDto(
                     trabajador.Id,
@@ -156,9 +120,12 @@ internal sealed class ServicioReportes(
                     dias.Sum(d => d.MinutosExtra25),
                     dias.Sum(d => d.MinutosExtra35),
                     dias.Sum(d => d.MinutosNocturnos),
-                    dias.Sum(d => d.MinutosTardanza),
-                    bonoNocturnoPorTrabajador.GetValueOrDefault(trabajador.Id, 0m),
-                    diasAsistidos * valorMovilidadDiaria);
+                    dias.Sum(d => d.MinutosTardanza))
+                {
+                    MinutosExtra100 = dias.Sum(d => Math.Max(0,
+                        d.MinutosTrabajados - d.MinutosOrdinarios
+                        - d.MinutosExtra25 - d.MinutosExtra35))
+                };
             })
             .OrderBy(r => r.Trabajador)
         ];
@@ -174,9 +141,7 @@ internal sealed class ServicioReportes(
         var numero = Math.Max(pagina, 1);
 
         // Se calcula el alcance completo y se recorta después. Los totales tienen que
-        // salir de TODAS las filas —es la fila que planilla suma—, y calcularlas ya
-        // obliga a recorrer el alcance entero: el bono nocturno se resuelve día por día
-        // con la RMV vigente en cada fecha. Ver IServicioReportes.
+        // salir de TODAS las filas —es la fila que planilla suma—, no solo de la página.
         var todas = await ResumenTareoAsync(filtro, cancelacion).ConfigureAwait(false);
 
         var recorte = todas
@@ -350,7 +315,10 @@ internal sealed class ServicioReportes(
         if (trabajadores.Count == 0)
         {
             return new TareoFinalDto(
-                razonSocial, nombreMes, periodo.FechaInicio, periodo.FechaFin, [], [], [], []);
+                razonSocial, nombreMes, periodo.FechaInicio, periodo.FechaFin, [], [], [], [])
+            {
+                MontoMovilidadTotal = 0m
+            };
         }
 
         var ids = trabajadores.Select(t => t.Id).ToList();
@@ -364,7 +332,10 @@ internal sealed class ServicioReportes(
 
         return new TareoFinalDto(
             razonSocial, nombreMes, periodo.FechaInicio, periodo.FechaFin,
-            filasTareo, descansos, vacaciones, licencias);
+            filasTareo, descansos, vacaciones, licencias)
+        {
+            MontoMovilidadTotal = filasTareo.Sum(f => f.MontoMovilidad ?? 0m)
+        };
     }
 
     public async Task<MetadatosReporte> ObtenerMetadatosAsync(
@@ -511,10 +482,15 @@ internal sealed class ServicioReportes(
     /// recién recalculada no puede ocultar otra que conserva filas antiguas.
     /// </para>
     /// </remarks>
-    private async Task<EstadoCalculoTareo> EvaluarVigenciaDelCalculoAsync(
+    private Task<EstadoCalculoTareo> EvaluarVigenciaDelCalculoAsync(
         RangoReporte rango,
         FiltroReporte filtro,
-        CancellationToken cancelacion)
+        CancellationToken cancelacion) =>
+        ResolvedorProgramacionEfectiva.EnLecturaAsync(contexto,
+            () => EvaluarVigenciaEnInstantaneaAsync(rango, filtro, cancelacion), cancelacion);
+
+    private async Task<EstadoCalculoTareo> EvaluarVigenciaEnInstantaneaAsync(
+        RangoReporte rango, FiltroReporte filtro, CancellationToken cancelacion)
     {
         var plantasVisibles = await alcance.PlantasVisiblesAsync(cancelacion).ConfigureAwait(false);
         IReadOnlyCollection<long>? plantasDelAlcance = plantasVisibles;
@@ -540,24 +516,38 @@ internal sealed class ServicioReportes(
             .Select(h => h.TrabajadorId)
             .ToList();
 
-        var trabajadoresDelAlcance = contexto.Trabajadores
-            .AsNoTracking()
-            .Where(t => idsDelAlcance.Contains(t.Id));
+        var tareosDelAlcance = consultaContextoLaboral.AplicarAlcancePlantas(
+            contexto.TareosDiarios.AsNoTracking().Where(t => idsDelAlcance.Contains(t.TrabajadorId)
+                && t.Fecha >= rango.Desde && t.Fecha <= rango.Hasta), plantasDelAlcance);
 
-        // MIN y no MAX: si una planta o un trabajador conserva una fila vieja, el alcance
-        // entero sigue pendiente aunque otra planta se haya recalculado hace un minuto.
-        var calculadoMasAntiguo = await (
-                from tareo in contexto.TareosDiarios.AsNoTracking()
-                join trabajador in trabajadoresDelAlcance on tareo.TrabajadorId equals trabajador.Id
-                where tareo.Fecha >= rango.Desde && tareo.Fecha <= rango.Hasta
-                select (DateTime?)tareo.CalculadoEn)
-            .MinAsync(cancelacion)
+        // La fila más antigua cuenta solo si su jornada pertenece a la planta consultada.
+        var calculadoMasAntiguo = await tareosDelAlcance.MinAsync(t => (DateTime?)t.CalculadoEn, cancelacion)
             .ConfigureAwait(false);
 
         if (calculadoMasAntiguo is null)
         {
             return EstadoCalculoTareo.NuncaCalculado;
         }
+
+        // Filtrar primero por tiempo permite que SQLite use el índice dedicado fecha_hora. El índice
+        // (tabla, clave, fecha) no puede acotar bien por fecha si no hay una clave concreta; las tablas se
+        // recortan después sobre el conjunto, ya pequeño, de eventos posteriores al cálculo.
+        var eventosPosteriores = await contexto.RegistrosAuditoria
+            .AsNoTracking()
+            .Where(r => r.FechaHora > calculadoMasAntiguo)
+            .Select(r => new EventoAuditoria(
+                r.Tabla, r.ClaveRegistro, r.Operacion, r.FechaHora, r.Detalle))
+            .ToListAsync(cancelacion)
+            .ConfigureAwait(false);
+
+        // Qué días ya calculados tienen hoy otro turno programado. Es preciso por trabajador y
+        // fecha (ver DetectorTareosAfectados) y reemplaza el criterio anterior de «alguna
+        // asignación del alcance se tocó después del cálculo», que marcaba a todos —y avisaba
+        // aunque la operación no cambiara el turno de ningún día—.
+        var afectados = await new DetectorTareosAfectados(contexto)
+            .DetectarAsync(rango.Desde, rango.Hasta, idsDelAlcance, cancelacion, plantasDelAlcance)
+            .ConfigureAwait(false);
+        var idsAfectados = afectados.TrabajadorIds.ToList();
 
         var desde = rango.Desde.ToDateTime(TimeOnly.MinValue);
         var hasta = rango.Hasta.ToDateTime(TimeOnly.MaxValue);
@@ -594,6 +584,14 @@ internal sealed class ServicioReportes(
             .MaxAsync(i => i.ModificadoEn, cancelacion)
             .ConfigureAwait(false);
 
+        // La jornada del último día puede cerrarse en el día siguiente (turno nocturno): el motor lee marcaciones
+        // hasta ese día, así que una salida que llega después de calcular también cambia este rango.
+        var (cargaDeLaNocheDelCorte, estadoDeLaNocheDelCorte) = await MarcacionesDeLaJornadaQueCruzaElFinAsync(
+                rango, idsDelAlcance, cancelacion)
+            .ConfigureAwait(false);
+        ultimaMarcacion = Mayor(ultimaMarcacion, cargaDeLaNocheDelCorte);
+        ultimaAnulacion = Mayor(ultimaAnulacion, estadoDeLaNocheDelCorte);
+
         var ultimaJustificacion = await contexto.Justificaciones
             .AsNoTracking()
             .Where(j => j.Fecha >= rango.Desde && j.Fecha <= rango.Hasta
@@ -605,95 +603,117 @@ internal sealed class ServicioReportes(
         // Las marcaciones se atribuyen al calcular, con la asignación de ID vigente en su
         // fecha: asignar o corregir un ID que rige en el rango cambia de quién son sus
         // marcaciones, igual que cargar un archivo nuevo.
-        var ultimaAsignacionId = await contexto.AsignacionesMarcador
-            .AsNoTracking()
-            .Where(a => idsDelAlcance.Contains(a.TrabajadorId)
-                        && a.FechaInicio <= rango.Hasta
-                        && (a.FechaFin == null || a.FechaFin >= rango.Desde))
-            .MaxAsync(a => (DateTime?)(a.ModificadoEn ?? a.CreadoEn), cancelacion)
+        // Registrar un cese posterior al rango cierra la asignación vigente (FechaFin) sin cambiar de quién es ninguna
+        // marcación del rango: ese cambio, y solo ese, queda fuera (ver UltimoCambioEfectivoDeVigenciaAsync).
+        var ultimaAsignacionId = await UltimoCambioEfectivoDeVigenciaAsync(
+                contexto.AsignacionesMarcador
+                    .AsNoTracking()
+                    .Where(a => idsDelAlcance.Contains(a.TrabajadorId)
+                                && a.FechaInicio <= rango.Hasta
+                                && (a.FechaFin == null || a.FechaFin >= rango.Desde))
+                    .Select(a => new FilaCambioVigencia { Id = a.Id, Momento = a.ModificadoEn ?? a.CreadoEn }),
+                "asignacion_marcador", calculadoMasAntiguo.Value, eventosPosteriores, rango, cancelacion)
             .ConfigureAwait(false);
 
+        // Cuándo se hizo el cambio de turno que dejó días viejos. Solo se consulta para los
+        // trabajadores que el detector ya marcó: si ninguno cambió de turno, ni una asignación
+        // ni una programación tocadas desactualizan nada.
         // Una rotación registrada con fecha pasada cambia el turno de días ya calculados.
         // Cada forma de registrarla —abrir un tramo, cerrar el anterior, correr la frontera
         // entre los dos— deja creada o modificada la asignación que hoy cubre esos días, así
         // que basta con mirar las que se solapan con el rango.
         var ultimaAsignacionTurno = await contexto.AsignacionesTurno
             .AsNoTracking()
-            .Where(a => idsDelAlcance.Contains(a.TrabajadorId)
+            .Where(a => idsAfectados.Contains(a.TrabajadorId)
                         && a.FechaInicio <= rango.Hasta
                         && (a.FechaFin == null || a.FechaFin >= rango.Desde))
             .MaxAsync(a => (DateTime?)(a.ModificadoEn ?? a.CreadoEn), cancelacion)
             .ConfigureAwait(false);
 
-        // Editar el turno mismo —horario, tolerancia, ventanas, gracia de salida— cambia el
-        // cálculo de todos los días de quienes lo tienen asignado. Solo cuentan los turnos
-        // que alguien tiene en el rango: tocar uno sin uso no desactualiza nada.
-        var ultimaEdicionTurno = await contexto.Turnos
-            .AsNoTracking()
-            .Where(t => contexto.AsignacionesTurno.Any(a =>
-                            a.TurnoId == t.Id
-                            && idsDelAlcance.Contains(a.TrabajadorId)
-                            && a.FechaInicio <= rango.Hasta
-                            && (a.FechaFin == null || a.FechaFin >= rango.Desde))
-                        || contexto.TramosRotacion.Any(tr =>
-                            tr.TurnoId == t.Id
-                            && tr.Programacion!.Activo
-                            && tr.Programacion.FechaInicio <= rango.Hasta
-                            && (tr.Programacion.FechaFin == null || tr.Programacion.FechaFin >= rango.Desde)
-                            && contexto.AsignacionesTurno.Any(a =>
-                                a.CuadrillaId == tr.Programacion.CuadrillaId
-                                && idsDelAlcance.Contains(a.TrabajadorId)
-                                && a.FechaInicio <= rango.Hasta
-                                && (a.FechaFin == null || a.FechaFin >= rango.Desde))))
-            .MaxAsync(t => t.ModificadoEn, cancelacion)
-            .ConfigureAwait(false);
+        DateTime? ultimaEdicionTurno = null;
+        DateTime? ultimaVersionTurno = null;
+        if (afectados.VigenciaIndeterminada)
+        {
+            // Solo los tareos sin contexto acreditado necesitan indicios de catálogo.
+            var filas = await tareosDelAlcance
+                .Select(t => new { t.TrabajadorId, t.Fecha, t.ContextoProgramacionJson })
+                .ToListAsync(cancelacion).ConfigureAwait(false);
+            var legados = filas.Where(t => ContextoProgramacionTareo.Leer(t.ContextoProgramacionJson) is null).ToList();
+            if (legados.Count > 0)
+            {
+                var lote = await new ResolvedorProgramacionEfectiva(contexto)
+                    .CargarAsync(legados.Select(t => t.TrabajadorId).Distinct().ToList(),
+                        rango.Desde.AddDays(-1), rango.Hasta.AddDays(1), cancelacion).ConfigureAwait(false);
+                var turnos = new HashSet<long>();
+                var versiones = new HashSet<long>();
+                foreach (var fila in legados)
+                {
+                    var actual = lote.Resolver(fila.TrabajadorId, fila.Fecha);
+                    if (plantasDelAlcance is not null && !plantasDelAlcance.Contains(actual.PlantaId))
+                    {
+                        continue;
+                    }
 
-        var ultimaVersionTurno = await contexto.VersionesTurno
-            .AsNoTracking()
-            .Where(v => v.Activo
-                        && v.FechaInicio <= rango.Hasta
-                        && (v.FechaFin == null || v.FechaFin >= rango.Desde.AddDays(-1))
-                        && (contexto.AsignacionesTurno.Any(a =>
-                                a.TurnoId == v.TurnoId
-                                && idsDelAlcance.Contains(a.TrabajadorId)
-                                && a.FechaInicio <= rango.Hasta
-                                && (a.FechaFin == null || a.FechaFin >= rango.Desde))
-                            || contexto.TramosRotacion.Any(tr =>
-                                tr.TurnoId == v.TurnoId
-                                && tr.Programacion!.Activo
-                                && tr.Programacion.FechaInicio <= rango.Hasta
-                                && (tr.Programacion.FechaFin == null || tr.Programacion.FechaFin >= rango.Desde)
-                                && contexto.AsignacionesTurno.Any(a =>
-                                    a.CuadrillaId == tr.Programacion.CuadrillaId
-                                    && idsDelAlcance.Contains(a.TrabajadorId)
-                                    && a.FechaInicio <= rango.Hasta
-                                    && (a.FechaFin == null || a.FechaFin >= rango.Desde)))))
-            .MaxAsync(v => (DateTime?)(v.ModificadoEn ?? v.CreadoEn), cancelacion)
-            .ConfigureAwait(false);
+                    var anterior = lote.Resolver(fila.TrabajadorId, fila.Fecha.AddDays(-1));
+                    var siguiente = lote.Resolver(fila.TrabajadorId, fila.Fecha.AddDays(1));
+                    Agregar(actual);
+                    if (DetectorTareosAfectados.DependeDelPrevio(anterior.Turno, null, actual.Turno, anterior.FechaJornada))
+                    {
+                        Agregar(anterior);
+                    }
+                    if (DetectorTareosAfectados.DependeDelSiguiente(actual.Turno, siguiente.Turno, null, siguiente.FechaJornada))
+                    {
+                        Agregar(siguiente);
+                    }
+                }
+
+                ultimaEdicionTurno = lote.Catalogo.Turnos.Values.Where(t => turnos.Contains(t.Id))
+                    .Max(t => t.ModificadoEn);
+                if (versiones.Count > 0)
+                {
+                    ultimaVersionTurno = await contexto.VersionesTurno.AsNoTracking()
+                        .Where(v => versiones.Contains(v.Id))
+                        .MaxAsync(v => (DateTime?)(v.ModificadoEn ?? v.CreadoEn), cancelacion).ConfigureAwait(false);
+                }
+
+                void Agregar(ProgramacionEfectiva programacion)
+                {
+                    if (programacion.TurnoId is { } turnoId)
+                    {
+                        turnos.Add(turnoId);
+                    }
+
+                    if (programacion.VersionTurnoId is { } versionId)
+                    {
+                        versiones.Add(versionId);
+                    }
+                }
+            }
+        }
 
         // El ciclo de una cuadrilla decide el turno de sus integrantes: programarla, correr su
         // rotación o reemplazar una programación cambia días ya calculados. Se miran también
-        // las dadas de baja, porque darlas de baja es justamente el cambio.
-        var ultimaProgramacion = await contexto.ProgramacionesCuadrilla
-            .AsNoTracking()
-            .Where(p => p.FechaInicio <= rango.Hasta
-                        && (p.FechaFin == null || p.FechaFin >= rango.Desde)
+        // las bajas ordinarias. C2-D se evalúa por trabajador y fecha en el detector.
+        var ultimaProgramacion = await CambiosEfectivosCuadrilla.CambiosOrdinarios(contexto)
+            .Where(p => p.Programacion.FechaInicio <= rango.Hasta
+                        && (p.Programacion.FechaFin == null || p.Programacion.FechaFin >= rango.Desde)
                         && contexto.AsignacionesTurno.Any(a =>
-                            a.CuadrillaId == p.CuadrillaId
-                            && idsDelAlcance.Contains(a.TrabajadorId)
+                            a.CuadrillaId == p.Programacion.CuadrillaId
+                            && idsAfectados.Contains(a.TrabajadorId)
                             && a.FechaInicio <= rango.Hasta
                             && (a.FechaFin == null || a.FechaFin >= rango.Desde)))
-            .MaxAsync(p => (DateTime?)(p.ModificadoEn ?? p.CreadoEn), cancelacion)
+            .MaxAsync(p => p.Momento, cancelacion)
             .ConfigureAwait(false);
 
         var ultimoTramoRotacion = await contexto.TramosRotacion
             .AsNoTracking()
             .Where(t => t.Programacion!.Activo
+                        && (t.ModificadoEn != null || !contexto.DerivacionesProgramacionCuadrilla.Any(d => d.ResultanteId == t.ProgramacionId))
                         && t.Programacion.FechaInicio <= rango.Hasta
                         && (t.Programacion.FechaFin == null || t.Programacion.FechaFin >= rango.Desde)
                         && contexto.AsignacionesTurno.Any(a =>
                             a.CuadrillaId == t.Programacion.CuadrillaId
-                            && idsDelAlcance.Contains(a.TrabajadorId)
+                            && idsAfectados.Contains(a.TrabajadorId)
                             && a.FechaInicio <= rango.Hasta
                             && (a.FechaFin == null || a.FechaFin >= rango.Desde)))
             .MaxAsync(t => (DateTime?)(t.ModificadoEn ?? t.CreadoEn), cancelacion)
@@ -702,7 +722,8 @@ internal sealed class ServicioReportes(
         var ultimoFeriado = await contexto.Feriados
             .AsNoTracking()
             .Where(f => f.Activo
-                        && f.Fecha >= rango.Desde && f.Fecha <= rango.Hasta
+                        // +1 día: un feriado al día siguiente del rango cambia la última jornada nocturna.
+                        && f.Fecha >= rango.Desde && f.Fecha <= rango.Hasta.AddDays(1)
                         && (plantasDelAlcance == null
                             || f.PlantaId == null
                             || plantasDelAlcance.Contains(f.PlantaId.Value)))
@@ -735,34 +756,27 @@ internal sealed class ServicioReportes(
             .MaxAsync(p => (DateTime?)(p.ModificadoEn ?? p.CreadoEn), cancelacion)
             .ConfigureAwait(false);
 
-        var ultimoCambioVinculo = await contexto.PeriodosLaborales
-            .AsNoTracking()
-            .Where(p => idsDelAlcance.Contains(p.TrabajadorId)
-                        && p.FechaIngreso <= rango.Hasta
-                        && (p.FechaCese == null || p.FechaCese >= rango.Desde))
-            .MaxAsync(p => (DateTime?)(p.ModificadoEn ?? p.CreadoEn), cancelacion)
+        var ultimoCambioVinculo = await UltimoCambioEfectivoDeVigenciaAsync(
+                contexto.PeriodosLaborales
+                    .AsNoTracking()
+                    .Where(p => idsDelAlcance.Contains(p.TrabajadorId)
+                                && p.FechaIngreso <= rango.Hasta
+                                && (p.FechaCese == null || p.FechaCese >= rango.Desde))
+                    .Select(p => new FilaCambioVigencia { Id = p.Id, Momento = p.ModificadoEn ?? p.CreadoEn }),
+                "periodo_laboral", calculadoMasAntiguo.Value, eventosPosteriores, rango, cancelacion)
             .ConfigureAwait(false);
 
-        var ultimoCambioPlantaLaboral = await contexto.AsignacionesPlanta
-            .AsNoTracking()
-            .Where(a => idsDelAlcance.Contains(a.PeriodoLaboral!.TrabajadorId)
-                        && a.FechaInicio <= rango.Hasta
-                        && (a.FechaFin == null || a.FechaFin >= rango.Desde))
-            .MaxAsync(a => (DateTime?)(a.ModificadoEn ?? a.CreadoEn), cancelacion)
+        var ultimoCambioPlantaLaboral = await UltimoCambioEfectivoDeVigenciaAsync(
+                contexto.AsignacionesPlanta
+                    .AsNoTracking()
+                    .Where(a => idsDelAlcance.Contains(a.PeriodoLaboral!.TrabajadorId)
+                                && a.FechaInicio <= rango.Hasta
+                                && (a.FechaFin == null || a.FechaFin >= rango.Desde))
+                    .Select(a => new FilaCambioVigencia { Id = a.Id, Momento = a.ModificadoEn ?? a.CreadoEn }),
+                "asignacion_planta", calculadoMasAntiguo.Value, eventosPosteriores, rango, cancelacion)
             .ConfigureAwait(false);
 
-        var eventosAuditados = await contexto.RegistrosAuditoria
-            .AsNoTracking()
-            // Filtrar primero por tiempo permite que SQLite use el índice dedicado
-            // fecha_hora. El índice (tabla, clave, fecha) no puede acotar bien por fecha si
-            // no hay una clave concreta; las cuatro tablas se recortan después sobre el
-            // conjunto, ya pequeño, de eventos posteriores al cálculo.
-            .Where(r => r.FechaHora > calculadoMasAntiguo)
-            .Select(r => new EventoAuditoria(
-                r.Tabla, r.ClaveRegistro, r.Operacion, r.FechaHora, r.Detalle))
-            .ToListAsync(cancelacion)
-            .ConfigureAwait(false);
-        eventosAuditados = eventosAuditados
+        var eventosAuditados = eventosPosteriores
             .Where(e => e.Tabla is "justificacion" or "feriado" or "trabajador" or "tipo_ausencia")
             .ToList();
 
@@ -818,7 +832,7 @@ internal sealed class ServicioReportes(
             .OrderByDescending(c => c.Momento)
             .FirstOrDefault();
 
-        return new EstadoCalculoTareo(calculadoMasAntiguo, ultimo.Momento, ultimo.Motivo);
+        return new EstadoCalculoTareo(calculadoMasAntiguo, ultimo.Momento, ultimo.Motivo, afectados);
     }
 
     private async Task<(DateTime? Momento, string Motivo)> ResolverAuditoriaRelevanteAsync(
@@ -901,7 +915,8 @@ internal sealed class ServicioReportes(
                      && evento.Operacion is OperacionAuditada.Modificacion or OperacionAuditada.BajaLogica
                      && LeerId(evento.ClaveRegistro) is { } trabajadorId
                      && trabajadoresDelAlcance.Contains(trabajadorId)
-                     && cambios.Any(c => CamposLaboralesQueCambianTareo.Contains(c.Campo)))
+                     && cambios.Any(c => CamposLaboralesQueCambianTareo.Contains(c.Campo)
+                                         && !EsFinDeVigenciaFueraDelRango(c, rango)))
             {
                 candidatos.Add((evento.FechaHora, "un cambio de vigencia laboral o planta"));
             }
@@ -919,6 +934,244 @@ internal sealed class ServicioReportes(
             ? (null, string.Empty)
             : candidatos.OrderByDescending(c => c.Momento).First();
     }
+
+    private static DateTime? Mayor(DateTime? a, DateTime? b) =>
+        a is null ? b : b is null ? a : a > b ? a : b;
+
+    /// <summary>
+    /// Las marcaciones <b>fuera del rango</b>, en el día siguiente a su fin, que pueden completar la jornada del último
+    /// día: el último momento en que se cargaron y en que cambió el estado de su carga.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// La jornada se atribuye a su día de inicio, pero termina después: la noche del último día del periodo se cierra
+    /// con una marca del día siguiente, que ya pertenece al periodo que viene. El cálculo la lee (ventana hasta
+    /// <c>FechaFin + 1</c>); si el control de vigencia solo mirara las marcas con fecha dentro del rango, esa salida
+    /// llegada tarde dejaría el periodo «al día» con la noche incompleta.
+    /// </para>
+    /// <para>
+    /// Solo cuentan las marcas que <b>esa jornada puede reclamar</b>: las del trabajador (por la asignación de ID que
+    /// rige en la fecha de la marca), de quien tiene un turno calculado el último día cuyo fin más el margen de salida
+    /// del motor (<see cref="ServicioCalculoTareo.MargenSalida"/>) pasa de medianoche, y hasta ese límite. Una marca
+    /// diurna del día siguiente, o de quien no trabaja de noche, no invalida nada.
+    /// </para>
+    /// </remarks>
+    private async Task<(DateTime? Carga, DateTime? Estado)> MarcacionesDeLaJornadaQueCruzaElFinAsync(
+        RangoReporte rango,
+        IReadOnlyCollection<long> ids,
+        CancellationToken cancelacion)
+    {
+        var finDelRango = rango.Hasta.ToDateTime(TimeOnly.MaxValue);
+        var finDeLaVentana = rango.Hasta.AddDays(1).ToDateTime(TimeOnly.MaxValue);
+
+        var ultimas = await contexto.TareosDiarios
+            .AsNoTracking()
+            .Where(t => t.Fecha == rango.Hasta && t.TurnoId != null && ids.Contains(t.TrabajadorId))
+            .Select(t => new { t.TrabajadorId, TurnoId = t.TurnoId!.Value })
+            .ToListAsync(cancelacion)
+            .ConfigureAwait(false);
+
+        if (ultimas.Count == 0)
+        {
+            return (null, null);
+        }
+
+        var turnoIds = ultimas.Select(u => u.TurnoId).Distinct().ToList();
+
+        // El horario que rigió ese día (versión vigente a la fecha); sin versión, el del turno.
+        var horarios = (await contexto.VersionesTurno
+                .AsNoTracking()
+                .Where(v => turnoIds.Contains(v.TurnoId) && v.Activo
+                            && v.FechaInicio <= rango.Hasta && (v.FechaFin == null || v.FechaFin >= rango.Hasta))
+                .Select(v => new { v.TurnoId, v.HoraInicio, v.HoraFin })
+                .ToListAsync(cancelacion)
+                .ConfigureAwait(false))
+            .ToDictionary(v => v.TurnoId, v => (v.HoraInicio, v.HoraFin));
+
+        var sinVersion = turnoIds.Where(id => !horarios.ContainsKey(id)).ToList();
+        if (sinVersion.Count > 0)
+        {
+            foreach (var turno in await contexto.Turnos.AsNoTracking()
+                         .Where(t => sinVersion.Contains(t.Id))
+                         .Select(t => new { t.Id, t.HoraInicio, t.HoraFin })
+                         .ToListAsync(cancelacion).ConfigureAwait(false))
+            {
+                horarios[turno.Id] = (turno.HoraInicio, turno.HoraFin);
+            }
+        }
+
+        // Hasta dónde puede reclamar marcas la jornada de cada trabajador, solo si llega al día siguiente.
+        var limites = new Dictionary<long, DateTime>();
+        foreach (var ultima in ultimas)
+        {
+            if (!horarios.TryGetValue(ultima.TurnoId, out var horario))
+            {
+                continue;
+            }
+
+            var fin = rango.Hasta.ToDateTime(horario.HoraFin);
+            if (horario.HoraFin <= horario.HoraInicio)
+            {
+                fin = fin.AddDays(1);
+            }
+
+            var limite = fin + ServicioCalculoTareo.MargenSalida;
+            if (limite > finDelRango)
+            {
+                limites[ultima.TrabajadorId] = limite > finDeLaVentana ? finDeLaVentana : limite;
+            }
+        }
+
+        if (limites.Count == 0)
+        {
+            return (null, null);
+        }
+
+        var diaSiguiente = rango.Hasta.AddDays(1);
+        var trabajadores = limites.Keys.ToList();
+        var limiteMaximo = limites.Values.Max();
+
+        var asignaciones = await contexto.AsignacionesMarcador
+            .AsNoTracking()
+            .Where(a => trabajadores.Contains(a.TrabajadorId)
+                        && a.FechaInicio <= diaSiguiente && (a.FechaFin == null || a.FechaFin >= diaSiguiente))
+            .Select(a => new { a.TrabajadorId, a.EquipoId, a.IdMarcador })
+            .ToListAsync(cancelacion)
+            .ConfigureAwait(false);
+
+        if (asignaciones.Count == 0)
+        {
+            return (null, null);
+        }
+
+        var numeros = asignaciones.Select(a => a.IdMarcador).Distinct().ToList();
+        var equipos = asignaciones.Select(a => a.EquipoId).Distinct().ToList();
+
+        var candidatas = await contexto.MarcacionesCrudas
+            .AsNoTracking()
+            .Where(m => m.FechaHora > finDelRango && m.FechaHora <= limiteMaximo
+                        && equipos.Contains(m.EquipoId) && numeros.Contains(m.IdMarcador))
+            .Select(m => new { m.EquipoId, m.IdMarcador, m.FechaHora, m.CreadoEn, m.ImportacionId })
+            .ToListAsync(cancelacion)
+            .ConfigureAwait(false);
+
+        var relevantes = candidatas
+            .Where(m => asignaciones.Any(a =>
+                a.EquipoId == m.EquipoId && a.IdMarcador == m.IdMarcador
+                && limites.TryGetValue(a.TrabajadorId, out var limite) && m.FechaHora <= limite))
+            .ToList();
+
+        if (relevantes.Count == 0)
+        {
+            return (null, null);
+        }
+
+        var importaciones = relevantes.Select(m => m.ImportacionId).Distinct().ToList();
+        var estado = await contexto.Importaciones
+            .AsNoTracking()
+            .Where(i => importaciones.Contains(i.Id))
+            .MaxAsync(i => i.ModificadoEn, cancelacion)
+            .ConfigureAwait(false);
+
+        return (relevantes.Max(m => m.CreadoEn), estado);
+    }
+
+    /// <summary>
+    /// Una fila de vigencia (vínculo, planta o ID de marcador) y cuándo se tocó por última vez.
+    /// </summary>
+    private sealed class FilaCambioVigencia
+    {
+        public long Id { get; init; }
+
+        public DateTime Momento { get; init; }
+    }
+
+    /// <summary>
+    /// Último cambio de una tabla de vigencia que <b>pudo cambiar un día del rango</b>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Registrar un cese posterior al rango (p. ej. el 5/12 sobre el periodo de noviembre) toca la ficha, el vínculo,
+    /// la asignación de planta y la de ID de marcador, y el control lo leía como «cambió la vigencia laboral que
+    /// alcanza el rango» aunque ningún día de ese rango dependa de ello. Se descarta una fila solo si se
+    /// <b>demuestra</b> con la bitácora que todo lo que se le hizo después del cálculo fue mover su fin de vigencia
+    /// (<c>FechaCese</c>/<c>FechaFin</c>, y el motivo del cese) y que tanto la fecha anterior como la nueva caen
+    /// después del último día del rango, o no existían.
+    /// </para>
+    /// <para>
+    /// Sin esa prueba la fila cuenta como antes: un cese dentro del rango, la edición del ingreso o de la planta, un
+    /// cambio de número, una fila tocada sin rastro en la bitácora o un detalle ilegible siguen avisando. Es el
+    /// criterio conservador: ante la duda, recalcular.
+    /// </para>
+    /// </remarks>
+    private static async Task<DateTime?> UltimoCambioEfectivoDeVigenciaAsync(
+        IQueryable<FilaCambioVigencia> filas,
+        string tabla,
+        DateTime calculadoMasAntiguo,
+        IReadOnlyCollection<EventoAuditoria> eventos,
+        RangoReporte rango,
+        CancellationToken cancelacion)
+    {
+        // Lo anterior al cálculo no puede desactualizarlo: se conserva su máximo (informa del último cambio conocido).
+        var anterior = await filas
+            .Where(f => f.Momento <= calculadoMasAntiguo)
+            .MaxAsync(f => (DateTime?)f.Momento, cancelacion)
+            .ConfigureAwait(false);
+
+        var posteriores = await filas
+            .Where(f => f.Momento > calculadoMasAntiguo)
+            .ToListAsync(cancelacion)
+            .ConfigureAwait(false);
+
+        var efectivo = posteriores
+            .Where(f => !SoloMovioElFinDeVigenciaFueraDelRango(tabla, f, eventos, rango))
+            .Select(f => (DateTime?)f.Momento)
+            .Max();
+
+        return efectivo ?? anterior;
+    }
+
+    private static bool SoloMovioElFinDeVigenciaFueraDelRango(
+        string tabla,
+        FilaCambioVigencia fila,
+        IReadOnlyCollection<EventoAuditoria> eventos,
+        RangoReporte rango)
+    {
+        var clave = fila.Id.ToString(CultureInfo.InvariantCulture);
+        var propios = eventos
+            .Where(e => string.Equals(e.Tabla, tabla, StringComparison.Ordinal)
+                        && string.Equals(e.ClaveRegistro, clave, StringComparison.Ordinal))
+            .ToList();
+
+        // Sin rastro de la modificación (o con la bitácora por detrás de la fila) no hay nada que demuestre qué cambió.
+        if (propios.Count == 0 || propios.Max(e => e.FechaHora) < fila.Momento.AddSeconds(-1))
+        {
+            return false;
+        }
+
+        return propios.All(e => e.Operacion == OperacionAuditada.Modificacion
+                                && SoloCambiosDeFinDeVigenciaFueraDelRango(LeerCambios(e.Detalle), rango));
+    }
+
+    private static bool SoloCambiosDeFinDeVigenciaFueraDelRango(
+        IReadOnlyCollection<CambioAuditoria> cambios,
+        RangoReporte rango) =>
+        cambios.Count > 0
+        && cambios.All(c => c.Campo is "MotivoCese" or "ObservacionCese" || EsFinDeVigenciaFueraDelRango(c, rango));
+
+    /// <summary>
+    /// El cambio es de <c>FechaCese</c>/<c>FechaFin</c> y las dos fechas, la anterior y la nueva, quedan después del
+    /// último día del rango (o no existían): ningún día del rango ni su vecino inmediato cambia de vigencia.
+    /// </summary>
+    private static bool EsFinDeVigenciaFueraDelRango(CambioAuditoria cambio, RangoReporte rango) =>
+        cambio.Campo is "FechaCese" or "FechaFin"
+        && DespuesDelRango(cambio.Anterior, rango)
+        && DespuesDelRango(cambio.Nuevo, rango);
+
+    private static bool DespuesDelRango(string? texto, RangoReporte rango) =>
+        string.IsNullOrWhiteSpace(texto)
+        || (DateOnly.TryParse(texto, CultureInfo.InvariantCulture, DateTimeStyles.None, out var fecha)
+            && fecha > rango.Hasta);
 
     private static readonly HashSet<string> CamposLaboralesQueCambianTareo =
         new(StringComparer.Ordinal) { "Activo", "FechaIngreso", "FechaCese", "PlantaId" };
@@ -994,7 +1247,7 @@ internal sealed class ServicioReportes(
     // ------------------------------------------------------------------
 
     /// <summary>Trabajador con los nombres de catálogo ya resueltos, para no repetir joins.</summary>
-    private sealed record TrabajadorResuelto(
+    internal sealed record TrabajadorResuelto(
         long Id,
         string Nombre,
         string? IdMarcador,
@@ -1062,7 +1315,7 @@ internal sealed class ServicioReportes(
     /// campos planos, el reporte tiene que leer lo mismo o los dos dirán cosas distintas.
     /// </para>
     /// </remarks>
-    private async Task<List<TrabajadorResuelto>> ResolverTrabajadoresAsync(
+    internal async Task<List<TrabajadorResuelto>> ResolverTrabajadoresAsync(
         FiltroReporte filtro,
         RangoReporte rango,
         CancellationToken cancelacion)
@@ -1419,75 +1672,6 @@ internal sealed class ServicioReportes(
         return vigente.Valor;
     }
 
-    /// <summary>
-    /// Bono nocturno del D.S. 007-2002-TR art. 8, sumado día por día.
-    /// </summary>
-    /// <remarks>
-    /// <see cref="CalculadoraBonoNocturno"/> es la función pura que hace la cuenta; este
-    /// método solo resuelve, para cada día con minutos en franja nocturna, los tres números
-    /// que ella necesita —RMV, sobretasa y sueldo básico— <b>vigentes ese día</b>, no en una
-    /// fecha fija del periodo. Si el sueldo cambió a mitad de mes, el día 10 usa el sueldo
-    /// de antes del cambio y el día 20 el de después.
-    /// </remarks>
-    private async Task<Dictionary<long, decimal>> CalcularBonoNocturnoPorTrabajadorAsync(
-        List<(long TrabajadorId, DateOnly Fecha, int MinutosNocturnos)> diasNocturnos,
-        List<TrabajadorResuelto> trabajadores,
-        CancellationToken cancelacion)
-    {
-        var resultado = new Dictionary<long, decimal>();
-
-        if (diasNocturnos.Count == 0)
-        {
-            return resultado;
-        }
-
-        var rmv = await ObtenerParametroLegalAsync(TipoParametroLegal.RemuneracionMinimaVital, cancelacion)
-            .ConfigureAwait(false);
-
-        var tasaNocturna = await ObtenerTasaSobretasaAsync(ConceptoSobretasa.TrabajoNocturno, cancelacion)
-            .ConfigureAwait(false);
-
-        var idsConNocturnidad = diasNocturnos.Select(d => d.TrabajadorId).Distinct().ToList();
-
-        var sueldos = await contexto.AsignacionesSueldo
-            .AsNoTracking()
-            .Where(a => a.Activo && idsConNocturnidad.Contains(a.TrabajadorId))
-            .Select(a => new { a.TrabajadorId, a.SueldoBasicoMensual, a.FechaInicio, a.FechaFin })
-            .ToListAsync(cancelacion)
-            .ConfigureAwait(false);
-
-        var sueldosPorTrabajador = sueldos.ToLookup(s => s.TrabajadorId);
-        var nombresPorId = trabajadores.ToDictionary(t => t.Id, t => t.Nombre);
-
-        foreach (var dia in diasNocturnos)
-        {
-            var rmvVigente = ResolverVigente(rmv, dia.Fecha, "la Remuneración Mínima Vital (RMV)");
-            var tasaVigente = ResolverVigente(tasaNocturna, dia.Fecha, "la sobretasa de trabajo nocturno");
-
-            var sueldoVigente = sueldosPorTrabajador[dia.TrabajadorId]
-                .FirstOrDefault(s => s.FechaInicio <= dia.Fecha && (s.FechaFin is null || s.FechaFin >= dia.Fecha));
-
-            if (sueldoVigente is null)
-            {
-                var nombre = nombresPorId.GetValueOrDefault(dia.TrabajadorId, $"El trabajador {dia.TrabajadorId}");
-
-                throw new ReglaNegocioException(
-                    $"{nombre} no tiene sueldo básico vigente al {dia.Fecha:dd/MM/yyyy}, día con minutos " +
-                    "en franja nocturna: no se puede calcular su bono nocturno sin ese dato. Cargue su " +
-                    "asignación de sueldo antes de generar el reporte.");
-            }
-
-            var diasDelMes = DateTime.DaysInMonth(dia.Fecha.Year, dia.Fecha.Month);
-
-            var bono = CalculadoraBonoNocturno.BonoDiario(
-                rmvVigente, tasaVigente, sueldoVigente.SueldoBasicoMensual, diasDelMes);
-
-            resultado[dia.TrabajadorId] = resultado.GetValueOrDefault(dia.TrabajadorId) + bono;
-        }
-
-        return resultado;
-    }
-
     // ------------------------------------------------------------------
     // Tareo final
     // ------------------------------------------------------------------
@@ -1556,6 +1740,7 @@ internal sealed class ServicioReportes(
                 t.MinutosNocturnos,
                 t.MinutosExtra25Nocturnos,
                 t.MinutosExtra35Nocturnos,
+                t.MinutosExtra100Nocturnos,
                 t.MinutosTardanza,
                 CodigoAusencia = contexto.Justificaciones
                     .Where(j => j.Id == t.JustificacionId)
@@ -1606,15 +1791,11 @@ internal sealed class ServicioReportes(
             .ConfigureAwait(false);
 
         // Movilidad y asignación familiar comparten vigencia (ver DatosSemilla), así que se
-        // resuelven una sola vez con una fecha dentro del periodo — a diferencia del bono
-        // nocturno, que sí varía día a día y se resuelve aparte, en ResumenTareoAsync.
+        // resuelven una sola vez con una fecha dentro del periodo.
         var fechaResolucion = periodo.FechaFin;
 
-        var valorMovilidadDiaria = ResolverVigente(
-            await ObtenerParametroLegalAsync(TipoParametroLegal.ValorMovilidadDiaria, cancelacion)
-                .ConfigureAwait(false),
-            fechaResolucion,
-            "el valor de movilidad diaria");
+        var valorMovilidadDiaria = await ResolverValorMovilidadDiariaAsync(fechaResolucion, cancelacion)
+            .ConfigureAwait(false);
 
         var rmv = ResolverVigente(
             await ObtenerParametroLegalAsync(TipoParametroLegal.RemuneracionMinimaVital, cancelacion)
@@ -1640,16 +1821,20 @@ internal sealed class ServicioReportes(
             {
                 var suyos = porTrabajador[t.Id].ToList();
 
-                // Días laborables y no laborables se separan para que las horas no se
-                // cuenten dos veces: lo trabajado en domingo o feriado va íntegro al 100 %.
-                var laborables = suyos
-                    .Where(d => d.TipoDiaNoLaborable == TipoDiaNoLaborable.Ninguno)
+                // Las horas no se cuentan dos veces: lo trabajado en domingo o feriado va íntegro al
+                // 100 %, y una jornada que cruza medianoche entre un día laborable y un feriado se
+                // reparte por tramo calendario (ProyeccionAl100, F6-R3.2). Una sola regla para los
+                // dos Excel y la liquidación.
+                var proyeccion = suyos
+                    .Where(d => d.TipoDiaNoLaborable == TipoDiaNoLaborable.Ninguno
+                                || d.MinutosTrabajados > 0)
+                    .Select(d => (Dia: d, Cien: ProyeccionAl100.De(
+                        ProyeccionAl100.Modo.NocturnosExactos, d.Fecha, d.TipoDiaNoLaborable,
+                        d.SalidaReal, d.MinutosTrabajados, d.MinutosOrdinarios, d.MinutosExtra25,
+                        d.MinutosExtra35, d.MinutosNocturnos, d.MinutosExtra25Nocturnos,
+                        d.MinutosExtra35Nocturnos, d.MinutosExtra100Nocturnos)))
                     .ToList();
-
-                var noLaborables = suyos
-                    .Where(d => d.TipoDiaNoLaborable != TipoDiaNoLaborable.Ninguno
-                                && d.MinutosTrabajados > 0)
-                    .ToList();
+                var laborables = proyeccion.Where(p => p.Cien.AportaOrdinariosYExtras).Select(p => p.Dia).ToList();
 
                 int DiasCon(string codigo) => suyos.Count(d => d.CodigoAusencia == codigo);
 
@@ -1657,10 +1842,6 @@ internal sealed class ServicioReportes(
                 // el día quedó Puntual o Tardanza. NO es MinutosTrabajados > 0: ese campo
                 // también se rellena en un día de vacaciones justificado (para pagarlo en
                 // horas), y un trabajador de vacaciones no viajó a la planta ese día.
-                var diasAsistidos = suyos.Count(d =>
-                    d.EntradaReal != null && d.SalidaReal != null
-                    && (d.Estado == EstadoTareo.Puntual || d.Estado == EstadoTareo.Tardanza));
-
                 reintegros.TryGetValue(t.Id, out var reintegro);
 
                 return new FilaTareoFinalDto
@@ -1703,17 +1884,22 @@ internal sealed class ServicioReportes(
                     DiasPermiso = DiasCon(CodigoPermiso),
                     MinutosTardanza = suyos.Sum(d => d.MinutosTardanza),
 
+                    // Misma regla que el histórico de la versión final (DiaTrabajado).
+                    DiasTrabajados = suyos.Count(d => DiaTrabajado.Cuenta(d.Estado, d.MinutosTrabajados)),
+
                     MinutosOrdinarios = laborables.Sum(d => d.MinutosOrdinarios),
                     MinutosExtra25 = laborables.Sum(d => d.MinutosExtra25),
                     MinutosExtra35 = laborables.Sum(d => d.MinutosExtra35),
-                    MinutosNoLaborable = noLaborables.Sum(d => d.MinutosTrabajados),
+                    MinutosNoLaborable = proyeccion.Sum(p => p.Cien.Minutos),
 
                     MinutosNocturnos = suyos.Sum(d => d.MinutosNocturnos),
                     MinutosExtra25Nocturnos = laborables.Sum(d => d.MinutosExtra25Nocturnos),
                     MinutosExtra35Nocturnos = laborables.Sum(d => d.MinutosExtra35Nocturnos),
-                    MinutosNoLaborableNocturnos = noLaborables.Sum(d => d.MinutosNocturnos),
+                    MinutosNoLaborableNocturnos = proyeccion.Sum(p => p.Cien.Nocturnos),
 
-                    MontoMovilidad = diasAsistidos * valorMovilidadDiaria,
+                    MontoMovilidad = CalcularMontoMovilidad(
+                        suyos.Select(d => (d.EntradaReal, d.SalidaReal, d.Estado)),
+                        valorMovilidadDiaria),
                     MontoAsignacionFamiliar = t.TieneHijos ? asignacionFamiliarSiCorresponde : 0m,
 
                     ReintegroHorasNormales = reintegro?.HorasNormales ?? 0m,
@@ -1739,6 +1925,26 @@ internal sealed class ServicioReportes(
         ];
     }
 
+    /// <summary>Único acceso al valor de movilidad vigente para tareo actual y versionado.</summary>
+    internal async Task<decimal> ResolverValorMovilidadDiariaAsync(
+        DateOnly fecha,
+        CancellationToken cancelacion) =>
+        ResolverVigente(
+            await ObtenerParametroLegalAsync(TipoParametroLegal.ValorMovilidadDiaria, cancelacion)
+                .ConfigureAwait(false),
+            fecha,
+            "el valor de movilidad diaria");
+
+    /// <summary>
+    /// Única regla de movilidad: marca real de entrada y salida en estado puntual o tardanza,
+    /// multiplicada por la tarifa diaria vigente.
+    /// </summary>
+    internal static decimal CalcularMontoMovilidad(
+        IEnumerable<(DateTime? EntradaReal, DateTime? SalidaReal, EstadoTareo Estado)> dias,
+        decimal valorDiario) =>
+        dias.Count(d => d.EntradaReal is not null && d.SalidaReal is not null
+            && d.Estado is EstadoTareo.Puntual or EstadoTareo.Tardanza) * valorDiario;
+
     /// <summary>
     /// Las hojas de descanso médico y de vacaciones-licencias.
     /// </summary>
@@ -1748,7 +1954,7 @@ internal sealed class ServicioReportes(
     /// —que puede empezar antes o terminar después del mes— para que planilla sepa cuántos
     /// días caen en cada periodo.
     /// </remarks>
-    private async Task<(List<FilaDescansoMedicoDto>, List<FilaVacacionesDto>, List<FilaLicenciaDto>)>
+    internal async Task<(List<FilaDescansoMedicoDto>, List<FilaVacacionesDto>, List<FilaLicenciaDto>)>
         ArmarAnexosAsync(
             Periodo periodo,
             List<TrabajadorResuelto> trabajadores,

@@ -186,15 +186,29 @@
                 <label asp-for="Datos.MinutosRefrigerio">Refrigerio a descontar (minutos)</label>
                 <input asp-for="Datos.MinutosRefrigerio" type="number" min="0" max="240" />
                 <span class="error-campo" asp-validation-for="Datos.MinutosRefrigerio"></span>
-                @* El rótulo dice "a descontar" a propósito: el campo no mide cuánto dura el
-                   refrigerio, sino cuánto se le resta a la jornada por él. Alguien que lea
-                   "Refrigerio (minutos)" escribe 60 pensando en el almuerzo y le quita al
-                   trabajador una hora que en GCA sí se paga. *@
-                <small class="texto-suave">
-                    <strong>0 en GCA:</strong> el refrigerio se computa como hora de labor,
-                    así que no se descuenta. Use un valor mayor solo si en ese turno el
-                    refrigerio no fuera remunerado.
+                <small class="texto-suave">Use 0 si el refrigerio se computa como tiempo trabajado.</small>
+            </div>
+
+            <input type="hidden" name="Datos.ActualizarConfiguracionRefrigerio" value="true" />
+            <div class="campo">
+                <label asp-for="Datos.UmbralSalidaRefrigerio">Umbral de salida del sábado diurno</label>
+                <input asp-for="Datos.UmbralSalidaRefrigerio" type="time" aria-describedby="ayuda-umbral-refrigerio" />
+                <span class="error-campo" asp-validation-for="Datos.UmbralSalidaRefrigerio"></span>
+                <small class="texto-suave" id="ayuda-umbral-refrigerio">
+                    Si se configura, el sábado diurno se considera extraordinario. El refrigerio completo
+                    se descuenta solo si la salida supera esta hora.
                 </small>
+            </div>
+            <div class="campo">
+                <label asp-for="Datos.HoraInicioRefrigerio">Inicio de la ventana de refrigerio</label>
+                <input asp-for="Datos.HoraInicioRefrigerio" type="time" />
+                <span class="error-campo" asp-validation-for="Datos.HoraInicioRefrigerio"></span>
+            </div>
+            <div class="campo">
+                <label asp-for="Datos.HoraFinRefrigerio">Fin de la ventana de refrigerio</label>
+                <input asp-for="Datos.HoraFinRefrigerio" type="time" />
+                <span class="error-campo" asp-validation-for="Datos.HoraFinRefrigerio"></span>
+                <small class="texto-suave">Informe ambas horas o déjelas vacías. La ventana debe durar lo mismo que el refrigerio a descontar.</small>
             </div>
 
             <div class="campo campo-casilla">

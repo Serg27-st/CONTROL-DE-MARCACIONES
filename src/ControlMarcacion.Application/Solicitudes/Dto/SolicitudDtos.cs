@@ -261,6 +261,50 @@ public sealed record ResultadoAprobacion(
         DiasEnPeriodoCerrado.Count > 0 || DiasSinPeriodo.Count > 0 || DiasConJustificacionExistente.Count > 0;
 }
 
+/// <summary>
+/// Justifica el mismo motivo por horas (hoy, movilidad empresarial autorizada) para un grupo de
+/// trabajadores en una sola operación.
+/// </summary>
+/// <remarks>
+/// <b>No es un tipo de solicitud nuevo.</b> Es una conveniencia que repite, trabajador por
+/// trabajador, exactamente el flujo que ya existe —<see cref="IServicioSolicitudes.GuardarAsync"/>
+/// seguido de <see cref="IServicioSolicitudes.AprobarAsync"/>— dentro de una sola transacción:
+/// «todo o nada», como <c>ServicioTrabajadores.AsignarCuadrillaAsync</c>. Si un solo trabajador no
+/// puede justificarse (periodo cerrado, ya tiene una justificación ese día, etc.), no se crea
+/// ninguna de las solicitudes del grupo y el error dice de quién se trata.
+/// </remarks>
+public sealed record JustificarGrupalRequest
+{
+    /// <summary>Trabajadores a justificar. Se exige al menos uno; los duplicados se ignoran.</summary>
+    [Required(ErrorMessage = "Seleccione al menos un trabajador.")]
+    [MinLength(1, ErrorMessage = "Seleccione al menos un trabajador.")]
+    public IReadOnlyList<long> TrabajadorIds { get; init; } = [];
+
+    [Required(ErrorMessage = "Seleccione el tipo de ausencia.")]
+    public long TipoAusenciaId { get; init; }
+
+    [Required(ErrorMessage = "La fecha es obligatoria.")]
+    public DateOnly Fecha { get; init; }
+
+    /// <summary>Hora desde la que se reconoce el ingreso (obligatoria: el tipo se registra por horas).</summary>
+    [Required(ErrorMessage = "Indique desde qué hora se reconoce el ingreso.")]
+    public TimeOnly HoraInicio { get; init; }
+
+    /// <summary>Hora hasta la que llega la autorización (la marcación real de cada persona).</summary>
+    [Required(ErrorMessage = "Indique hasta qué hora llega la autorización.")]
+    public TimeOnly HoraFin { get; init; }
+
+    [Required(ErrorMessage = "Indique el motivo del grupo (p. ej. el problema de movilidad).")]
+    [StringLength(500, MinimumLength = 5)]
+    public string Motivo { get; init; } = string.Empty;
+}
+
+/// <summary>Resultado de <see cref="IServicioSolicitudes.JustificarGrupalAsync"/>.</summary>
+public sealed record ResultadoJustificacionGrupal(IReadOnlyDictionary<long, long> SolicitudPorTrabajador)
+{
+    public int Cantidad => SolicitudPorTrabajador.Count;
+}
+
 public sealed record GuardarCambioTurnoRequest
 {
     [Required(ErrorMessage = "Seleccione el trabajador.")]
@@ -276,6 +320,11 @@ public sealed record GuardarCambioTurnoRequest
     [StringLength(500, MinimumLength = 5)]
     public string Motivo { get; init; } = string.Empty;
 }
+
+public sealed record ExcepcionTurnoVigenteDto(
+    long Id, int Version, long TurnoId, DateOnly Desde, DateOnly Hasta);
+
+public sealed record SustituirExcepcionTurnoRequest(long ExcepcionId, int? Version, long TurnoId, string Motivo);
 
 public sealed record SolicitudCambioTurnoDto(
     long Id,

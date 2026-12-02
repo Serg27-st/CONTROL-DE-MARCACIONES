@@ -85,7 +85,7 @@ public sealed class ExportadorExcepcionesAcceptanceTests
     {
         var resumen = new ResumenTareoDto(
             1001, "ALAN QA", "1001", "EQ-QA", "EMPRESA QA", "UNIDAD A", null, null,
-            "OPERARIO", 5, 0, 0, 0, 0, 0, 0, 3110, 23, 0, 0, 0, 0m, 0m);
+            "OPERARIO", 5, 0, 0, 0, 0, 0, 0, 3110, 23, 0, 0, 0);
         var bytes = new ExportadorReportesExcel().ExportarResumenTareo(Metadatos(), [resumen]);
 
         using var libro = new XLWorkbook(new MemoryStream(bytes));
@@ -93,5 +93,9 @@ public sealed class ExportadorExcepcionesAcceptanceTests
         hoja.Cell("A8").GetString().ShouldBe("Trabajador");
         hoja.Cell("A9").GetString().ShouldBe("ALAN QA");
         hoja.Cell("N9").GetDouble().ShouldBe(Math.Round(3110 / 60d, 2));
+        hoja.Cell("S9").IsEmpty().ShouldBeTrue();
+        hoja.Cell("T9").IsEmpty().ShouldBeTrue();
+        hoja.Cell("S10").IsEmpty().ShouldBeTrue();
+        hoja.Cell("T10").IsEmpty().ShouldBeTrue();
     }
 }

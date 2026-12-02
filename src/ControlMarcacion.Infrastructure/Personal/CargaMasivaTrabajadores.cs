@@ -354,18 +354,16 @@ internal sealed class CargaMasivaTrabajadores(
                                             "Active el registro de marcadores faltantes y vuelva a previsualizar.");
                                     }
 
-                                    var idMarcador = await servicioMarcadores.GuardarAsync(
-                                        new GuardarMarcadorRequest
-                                        {
-                                            Codigo = codigo,
-                                            EquipoId = equipoId.Value,
-                                            Descripcion = $"Registrado por la carga masiva de {nombreArchivo}",
-                                            Activo = true
-                                        },
-                                        usuario,
-                                        cancelacion).ConfigureAwait(false);
+                                    var resultadoMarcador = await servicioMarcadores
+                                        .AsegurarRegistradoAsync(
+                                            equipoId.Value,
+                                            codigo,
+                                            $"Registrado por la carga masiva de {nombreArchivo}",
+                                            usuario,
+                                            cancelacion)
+                                        .ConfigureAwait(false);
                                     marcadorNuevo = (
-                                        idMarcador,
+                                        resultadoMarcador.MarcadorId,
                                         equipoId.Value,
                                         codigo,
                                         resolucionEquipo.Nombre);

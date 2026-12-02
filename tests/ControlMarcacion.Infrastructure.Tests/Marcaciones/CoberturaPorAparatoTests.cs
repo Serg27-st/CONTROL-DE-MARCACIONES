@@ -57,7 +57,8 @@ public sealed class CoberturaPorAparatoTests : IAsyncLifetime, IDisposable
             new LectorMarcadorAutomatico(
                 new LectorTxtZkteco(configuracion), new LectorRespaldoZkteco(configuracion)),
             configuracion,
-            new ServicioEquipos(contexto));
+            new ServicioEquipos(contexto),
+            new AlcanceSinRestriccion());
     }
 
     /// <remarks>
@@ -66,6 +67,12 @@ public sealed class CoberturaPorAparatoTests : IAsyncLifetime, IDisposable
     /// </remarks>
     public async Task InitializeAsync()
     {
+        // EnsureCreated siembra los aparatos reales de las plantas (migración EquiposBiometricosDefinitivos). Un aparato
+        // activo sin marcaciones se espera desde su alta, así que esos cinco aparecerían como faltantes en todos los
+        // días y taparían el caso que se prueba: aquí solo existen los dos de Detergentes que crea cada prueba.
+        // Dado de baja, un aparato no se espera nunca.
+        await contexto.EquiposMarcador.ExecuteUpdateAsync(e => e.SetProperty(x => x.Activo, false));
+
         aparatoAL = await CrearEquipoAsync("DET-AL", "Detergentes A-L");
         aparatoMZ = await CrearEquipoAsync("DET-MZ", "Detergentes M-Z");
     }

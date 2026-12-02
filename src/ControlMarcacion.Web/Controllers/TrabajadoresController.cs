@@ -30,6 +30,7 @@ public sealed class TrabajadoresController(
     IConsultaCatalogos catalogos,
     ICargaMasivaTrabajadores cargaMasiva,
     IConsultaAuditoria auditoria,
+    IServicioReasignacionMarcador reasignacionMarcador,
     IMemoryCache cache) : Controller
 {
     /// <summary>
@@ -124,7 +125,7 @@ public sealed class TrabajadoresController(
     /// </summary>
     [HttpGet]
     public async Task<IActionResult> BuscarRapido(string? texto, CancellationToken cancelacion) =>
-        Json(await servicio.BuscarRapidoAsync(texto, cancelacion).ConfigureAwait(false));
+        Json(await servicio.BuscarRapidoAsync(texto, cancelacion: cancelacion).ConfigureAwait(false));
 
     /// <summary>
     /// Contenido del panel flotante lateral, en modo "ver" o "editar". Carga a la vez
@@ -673,6 +674,154 @@ public sealed class TrabajadoresController(
 
         TempData["Mensaje"] = "La importación fue cancelada. No se guardó ningún cambio.";
         return RedirectToAction(nameof(CargaMasiva));
+    }
+
+    /// <summary>
+    /// Formulario para transferir un código biométrico de su titular actual (si tiene) a
+    /// otro trabajador. Acción propia y separada del guardado habitual de la ficha: no es
+    /// un campo más del formulario de edición, es una autorización explícita.
+    /// </summary>
+    [HttpGet]
+    public async Task<IActionResult> ReasignarMarcador(
+        long? equipoId, string? codigo, CancellationToken cancelacion) =>
+        View(new ReasignarMarcadorVm
+        {
+            EquipoId = equipoId,
+            Codigo = codigo,
+            Equipos = await catalogos.EquiposActivosAsync(cancelacion).ConfigureAwait(false)
+        });
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> PrevisualizarReasignacionMarcador(
+        ReasignarMarcadorVm modelo, CancellationToken cancelacion)
+    {
+        ArgumentNullException.ThrowIfNull(modelo);
+
+        modelo.Equipos = await catalogos.EquiposActivosAsync(cancelacion).ConfigureAwait(false);
+
+        if (!await ResolverReceptorAsync(modelo, cancelacion).ConfigureAwait(false))
+        {
+            return View(nameof(ReasignarMarcador), modelo);
+        }
+
+        try
+        {
+            var previsualizacion = await reasignacionMarcador
+                .PrevisualizarAsync(
+                    new SolicitudReasignacionMarcador(
+                        modelo.EquipoId!.Value, modelo.Codigo!.Trim(),
+                        modelo.TrabajadorReceptorId!.Value, modelo.FechaEfectiva),
+                    cancelacion)
+                .ConfigureAwait(false);
+
+            modelo.Previsualizacion = previsualizacion;
+            modelo.Huella = previsualizacion.Huella;
+        }
+        catch (ReglaNegocioException excepcion)
+        {
+            ModelState.AddModelError(string.Empty, excepcion.Message);
+        }
+        catch (RecursoNoEncontradoException)
+        {
+            ModelState.AddModelError(string.Empty, "No se encontró el trabajador receptor.");
+        }
+
+        return View(nameof(ReasignarMarcador), modelo);
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> ConfirmarReasignacionMarcador(
+        ReasignarMarcadorVm modelo, CancellationToken cancelacion)
+    {
+        ArgumentNullException.ThrowIfNull(modelo);
+
+        if (modelo.EquipoId is null || string.IsNullOrWhiteSpace(modelo.Codigo)
+            || modelo.TrabajadorReceptorId is null || string.IsNullOrWhiteSpace(modelo.Huella))
+        {
+            TempData["Error"] = "Faltan datos de la previsualización. Vuelva a previsualizar.";
+            return RedirectToAction(nameof(ReasignarMarcador));
+        }
+
+        try
+        {
+            var usuario = User.Identity?.Name ?? "sistema";
+
+            var resultado = await reasignacionMarcador
+                .ConfirmarAsync(
+                    new SolicitudReasignacionMarcador(
+                        modelo.EquipoId.Value, modelo.Codigo.Trim(),
+                        modelo.TrabajadorReceptorId.Value, modelo.FechaEfectiva),
+                    modelo.Huella,
+                    usuario,
+                    cancelacion)
+                .ConfigureAwait(false);
+
+            TempData["Mensaje"] = resultado.AsignacionAnteriorId is null
+                ? "El código quedó asignado al trabajador indicado."
+                : "Se reasignó el código: la asignación anterior quedó cerrada y la nueva, registrada.";
+
+            return RedirectToAction(nameof(Historial), new { id = modelo.TrabajadorReceptorId });
+        }
+        catch (ReglaNegocioException excepcion)
+        {
+            modelo.Equipos = await catalogos.EquiposActivosAsync(cancelacion).ConfigureAwait(false);
+            ModelState.AddModelError(string.Empty, excepcion.Message);
+
+            return View(nameof(ReasignarMarcador), modelo);
+        }
+        catch (RecursoNoEncontradoException)
+        {
+            return NotFound();
+        }
+    }
+
+    /// <summary>
+    /// Resuelve <see cref="ReasignarMarcadorVm.ReceptorBusqueda"/> a un id de trabajador
+    /// con la misma búsqueda rápida del panel flotante — documento, apellidos o nombres.
+    /// </summary>
+    private async Task<bool> ResolverReceptorAsync(ReasignarMarcadorVm modelo, CancellationToken cancelacion)
+    {
+        if (modelo.EquipoId is null || modelo.EquipoId <= 0)
+        {
+            ModelState.AddModelError(string.Empty, "Seleccione el equipo que emite el código.");
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(modelo.Codigo))
+        {
+            ModelState.AddModelError(string.Empty, "Indique el código biométrico.");
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(modelo.ReceptorBusqueda))
+        {
+            ModelState.AddModelError(string.Empty, "Indique el documento o el nombre del trabajador receptor.");
+            return false;
+        }
+
+        var candidatos = await servicio
+            .BuscarRapidoAsync(modelo.ReceptorBusqueda.Trim(), cancelacion: cancelacion)
+            .ConfigureAwait(false);
+
+        if (candidatos.Count == 0)
+        {
+            ModelState.AddModelError(string.Empty, "No se encontró ningún trabajador con ese dato.");
+            return false;
+        }
+
+        if (candidatos.Count > 1)
+        {
+            ModelState.AddModelError(
+                string.Empty,
+                $"«{modelo.ReceptorBusqueda}» coincide con {candidatos.Count} trabajadores. " +
+                "Escriba el documento completo para identificar uno solo.");
+            return false;
+        }
+
+        modelo.TrabajadorReceptorId = candidatos[0].Id;
+        return true;
     }
 
     private static string ClaveCache(string token) => $"carga-masiva:{token}";

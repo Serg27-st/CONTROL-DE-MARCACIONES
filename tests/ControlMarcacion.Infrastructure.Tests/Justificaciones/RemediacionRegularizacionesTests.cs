@@ -81,14 +81,20 @@ public sealed class RemediacionRegularizacionesTests : IDisposable
 
         await solicitudes.ResolverCambioTurnoAsync(id, true, "Cobertura confirmada", "coordinador", CancellationToken.None);
 
-        var tramos = await contexto.AsignacionesTurno.AsNoTracking()
-            .Where(a => a.TrabajadorId == trabajador.Id).OrderBy(a => a.FechaInicio).ToListAsync();
-        tramos.Single(a => a.EstaVigenteEn(Fecha.AddDays(-1))).TurnoId.ShouldBe(1);
-        var excepcion = tramos.Single(a => a.EstaVigenteEn(Fecha));
+        var tramo = await contexto.AsignacionesTurno.AsNoTracking().SingleAsync(a => a.TrabajadorId == trabajador.Id);
+        tramo.Id.ShouldBe(trabajador.AsignacionesTurno.Single().Id);
+        tramo.TurnoId.ShouldBe(1);
+        tramo.FechaFin.ShouldBeNull();
+        var excepcion = await contexto.ExcepcionesTurno.AsNoTracking().SingleAsync(e => e.SolicitudOrigenId == id);
         excepcion.TurnoId.ShouldBe(turnoAlterno);
         excepcion.FechaInicio.ShouldBe(Fecha);
         excepcion.FechaFin.ShouldBe(Fecha);
-        tramos.Single(a => a.EstaVigenteEn(Fecha.AddDays(1))).TurnoId.ShouldBe(1);
+        excepcion.AutorizadoPorUsuario.ShouldBe("coordinador");
+        excepcion.MotivoAutorizacion.ShouldBe("Cobertura confirmada");
+        var selector = new ResolvedorProgramacionEfectiva(contexto);
+        (await selector.ResolverAsync(trabajador.Id, Fecha.AddDays(-1), trabajador.PlantaId)).TurnoId.ShouldBe(1);
+        (await selector.ResolverAsync(trabajador.Id, Fecha, trabajador.PlantaId)).TurnoId.ShouldBe(turnoAlterno);
+        (await selector.ResolverAsync(trabajador.Id, Fecha.AddDays(1), trabajador.PlantaId)).TurnoId.ShouldBe(1);
 
         await Should.ThrowAsync<ReglaNegocioException>(() =>
             solicitudes.ResolverCambioTurnoAsync(id, true, null, "otro", CancellationToken.None));

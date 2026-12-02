@@ -69,7 +69,8 @@ public sealed class OrigenDeLaCargaTests : IDisposable
             new LectorMarcadorAutomatico(
                 new LectorTxtZkteco(configuracion), new LectorRespaldoZkteco(configuracion)),
             configuracion,
-            new ServicioEquipos(contexto));
+            new ServicioEquipos(contexto),
+            new AlcanceSinRestriccion());
     }
 
     public void Dispose()

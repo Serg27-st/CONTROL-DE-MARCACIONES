@@ -164,6 +164,14 @@ public interface IServicioCalculoTareo
         CancellationToken cancelacion = default);
 
     /// <summary>
+    /// Días del tareo de trabajo del periodo que requieren recálculo porque la programación
+    /// efectiva de su turno cambió después de calcularlos. No escribe nada.
+    /// </summary>
+    Task<TareosAfectados> DetectarAfectadosAsync(
+        long periodoId,
+        CancellationToken cancelacion = default);
+
+    /// <summary>
     /// Recalcula una única jornada después de aprobar una regularización puntual.
     /// Conserva las mismas ventanas y reglas del cálculo del periodo, pero solo persiste
     /// el día indicado del trabajador indicado.

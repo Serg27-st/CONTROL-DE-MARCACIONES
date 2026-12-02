@@ -38,7 +38,8 @@ public enum BaseConfirmacionVinculacion
 {
     Ninguna = 0,
     ReglaOperativaUserU = 1,
-    EvidenciaDocumental = 2
+    EvidenciaDocumental = 2,
+    SeleccionManual = 3
 }
 
 public enum NaturalezaVigenciaVinculacion

@@ -1,0 +1,15 @@
+@{
+    var errores = ViewData.ModelState.Values.SelectMany(v => v.Errors).ToList();
+}
+@if (errores.Count > 0)
+{
+    <div class="aviso aviso-error" role="alert" tabindex="-1" data-cuad-errores>
+        <strong>Revise la propuesta</strong>
+        <ul>
+            @foreach (var error in errores)
+            {
+                <li>@(string.IsNullOrEmpty(error.ErrorMessage) ? "Revise los campos del formulario." : error.ErrorMessage)</li>
+            }
+        </ul>
+    </div>
+}

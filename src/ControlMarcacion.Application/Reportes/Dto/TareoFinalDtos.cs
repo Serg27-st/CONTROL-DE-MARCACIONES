@@ -19,7 +19,15 @@ public sealed record TareoFinalDto(
     IReadOnlyList<FilaTareoFinalDto> Tareo,
     IReadOnlyList<FilaDescansoMedicoDto> DescansosMedicos,
     IReadOnlyList<FilaVacacionesDto> Vacaciones,
-    IReadOnlyList<FilaLicenciaDto> Licencias);
+    IReadOnlyList<FilaLicenciaDto> Licencias)
+{
+    /// <summary>
+    /// Total de movilidad que debe escribir el Excel. En el tareo de trabajo se obtiene junto con las
+    /// filas actuales; en una versión nueva sale del snapshot. Es nulo solo para versiones históricas
+    /// anteriores a la congelación de movilidad, que conservan la celda vacía.
+    /// </summary>
+    public decimal? MontoMovilidadTotal { get; init; }
+}
 
 /// <summary>
 /// Una fila de la hoja <c>Tareo</c>: un trabajador con sus totales del periodo.
@@ -97,6 +105,19 @@ public sealed record FilaTareoFinalDto
 
     public string? Observacion { get; init; }
 
+    /// <summary>
+    /// Razón social del trabajador. Solo la llena el tareo histórico (F5-B4), que la lee del
+    /// padrón congelado; el tareo final ordinario no la usa y la deja nula.
+    /// </summary>
+    public string? Empresa { get; init; }
+
+    /// <summary>
+    /// Días con jornada acreditada por el motor: Puntual o Tardanza con minutos trabajados, ya sea por las
+    /// dos marcas del aparato o por una regularización autorizada. No es el «día asistido» de la movilidad
+    /// (que exige marca real). La calculan los dos tareos con la misma regla (<c>DiaTrabajado</c>).
+    /// </summary>
+    public int? DiasTrabajados { get; init; }
+
     // ---------- Movimiento de personal, en días ----------
 
     public int DiasFalta { get; init; }
@@ -173,7 +194,7 @@ public sealed record FilaTareoFinalDto
     /// Días asistidos (marcación real de entrada y salida, en estado Puntual o Tardanza)
     /// × el valor de movilidad diaria vigente en el periodo.
     /// </summary>
-    public decimal MontoMovilidad { get; init; }
+    public decimal? MontoMovilidad { get; init; }
 
     /// <summary>
     /// 10 % de la RMV vigente, monto fijo mensual si <c>Trabajador.TieneHijos</c>. No se
@@ -224,6 +245,12 @@ public sealed record FilaTareoFinalDto
     public decimal ReintegroAfecto { get; init; }
 
     public decimal ReintegroDescuentoPagoIndebido { get; init; }
+
+    /// <summary>
+    /// La conversión de minutos a horas decimales que usan todas las hojas: minutos / 60 con dos
+    /// decimales (90 min = 1.50 h). No es el formato HH.MM (90 min no es «1.30»).
+    /// </summary>
+    public static decimal MinutosAHoras(int minutos) => AHoras(minutos);
 
     private static decimal AHoras(int minutos) => Math.Round(minutos / 60m, 2);
 }
@@ -280,4 +307,11 @@ public sealed record FilaLicenciaDto(
     string Contingencia,
     string? Diagnostico,
     string? CentroAtencion,
-    string? Observacion);
+    string? Observacion)
+{
+    /// <summary>
+    /// Razón social del trabajador. Solo la llena el tareo histórico (F5-B4), que la lee del padrón
+    /// congelado; el tareo final ordinario no la usa.
+    /// </summary>
+    public string? RazonSocial { get; init; }
+}

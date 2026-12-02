@@ -1,93 +1,184 @@
 @model ControlMarcacion.Web.Models.ProgramacionMasivaPrevisualizarVm
 @using ControlMarcacion.Application.Programacion.Dto
 @{
-    ViewData["Title"] = "Previsualizar cambios";
+    ViewData["Title"] = "Revisar programación";
+    var turno = Model.Turno;
 
-    static string ClaseEstado(EstadoCambio estado) => estado switch
+    static string ClaseEstado(EstadoFilaProgramacionMasiva estado) => estado switch
     {
-        EstadoCambio.Cambio => "etiqueta-puntual",
-        EstadoCambio.SinCambio => "etiqueta-excepcion",
-        EstadoCambio.Advertencia => "etiqueta-incompleto",
+        EstadoFilaProgramacionMasiva.Nuevo => "etiqueta-puntual",
+        EstadoFilaProgramacionMasiva.SinCambio => "etiqueta-excepcion",
+        EstadoFilaProgramacionMasiva.Conservado => "etiqueta-incompleto",
+        EstadoFilaProgramacionMasiva.Reemplazo => "etiqueta-puntual",
+        EstadoFilaProgramacionMasiva.Bloqueado => "etiqueta-falta",
         _ => ""
     };
 
-    static string TextoEstado(EstadoCambio estado) => estado switch
+    static string TextoEstado(EstadoFilaProgramacionMasiva estado) => estado switch
     {
-        EstadoCambio.Cambio => "Cambio",
-        EstadoCambio.SinCambio => "Sin cambio",
-        EstadoCambio.Advertencia => "Advertencia",
+        EstadoFilaProgramacionMasiva.Nuevo => "Nuevo",
+        EstadoFilaProgramacionMasiva.SinCambio => "Sin cambio",
+        EstadoFilaProgramacionMasiva.Conservado => "Conservado",
+        EstadoFilaProgramacionMasiva.Reemplazo => "Reemplazo",
+        EstadoFilaProgramacionMasiva.Bloqueado => "Bloqueado",
         _ => ""
     };
 }
 
-<div class="titulo-pagina">
-    <div>
-        <h1>Paso 3: Previsualizar</h1>
-        <p class="texto-suave">
-            @Model.PlantaNombre — turno @Model.TurnoNombre — desde @Model.FechaEfectiva.ToString("dd/MM/yyyy")
-        </p>
-    </div>
-</div>
-
-@if (TempData["Error"] is string error)
-{
-    <div class="alerta alerta-error">@error</div>
-}
-
-@if (Model.Previsualizacion is { } prev)
-{
-    <div class="tarjeta">
-        <div class="rejilla-resumen" style="display: flex; gap: 2rem; margin-bottom: 1rem;">
-            <div><strong>@prev.TotalSeleccionados</strong> seleccionados</div>
-            <div><span class="etiqueta-puntual">@prev.Cambios cambio(s)</span></div>
-            <div><span class="etiqueta-excepcion">@prev.SinCambio sin cambio</span></div>
-            @if (prev.Advertencias > 0)
-            {
-                <div><span class="etiqueta-incompleto">@prev.Advertencias advertencia(s)</span></div>
-            }
+<div class="pmass-flujo">
+    <div class="titulo-pagina">
+        <div>
+            <h1>Revisión y confirmación</h1>
+            <p class="texto-suave">@Model.PlantaNombre · @Model.TurnoNombre · desde @Model.FechaEfectiva.ToString("dd/MM/yyyy")</p>
         </div>
+    </div>
 
-        <table class="tabla">
-            <thead>
-                <tr>
-                    <th>Documento</th>
-                    <th>Apellidos y nombres</th>
-                    <th>Turno actual</th>
-                    <th>Turno nuevo</th>
-                    <th>Fecha</th>
-                    <th>Estado</th>
-                    <th>Observacion</th>
-                </tr>
-            </thead>
-            <tbody>
-                @foreach (var f in prev.Filas)
-                {
-                    <tr>
-                        <td>@f.Documento</td>
-                        <td>@f.ApellidosNombres</td>
-                        <td>@(f.CuadrillaActual ?? f.TurnoActual ?? "—")</td>
-                        <td>@f.TurnoNuevo</td>
-                        <td>@f.FechaEfectiva.ToString("dd/MM/yyyy")</td>
-                        <td><span class="@ClaseEstado(f.Estado)">@TextoEstado(f.Estado)</span></td>
-                        <td>@(f.Observacion ?? "")</td>
-                    </tr>
-                }
-            </tbody>
-        </table>
+    <ol class="pmass-pasos" aria-label="Progreso de la programación masiva">
+        <li class="pmass-paso pmass-paso-completo"><span class="pmass-paso-numero">✓</span><strong>Alcance</strong></li>
+        <li class="pmass-paso pmass-paso-completo"><span class="pmass-paso-numero">✓</span><strong>Selección de trabajadores</strong></li>
+        <li class="pmass-paso pmass-paso-activo" aria-current="step"><span class="pmass-paso-numero">3</span><strong>Revisión y confirmación</strong></li>
+    </ol>
 
-        <div class="acciones-formulario" style="margin-top: 1.5rem; display: flex; gap: 1rem;">
-            <form method="post" asp-action="Confirmar">
+    @if (TempData["Error"] is string error)
+    {
+        <div class="aviso aviso-error" role="alert">@error</div>
+    }
+
+    <div class="aviso aviso-info">
+        <strong>Revise antes de confirmar.</strong> La fecha efectiva inicia la vigencia; cada asignación continuará hasta que otra programación la reemplace.
+        Un trabajador con programación distinta se <strong>conserva íntegro por defecto</strong>: solo se reemplaza si marca su casilla
+        "Autorizar reemplazo" y actualiza la previsualización antes de confirmar.
+    </div>
+
+    @if (turno is not null)
+    {
+        var detalleRefrigerio = turno.HoraInicioRefrigerio is { } inicio && turno.HoraFinRefrigerio is { } fin
+            ? $" · {inicio:HH:mm}–{fin:HH:mm}"
+            : string.Empty;
+        <section class="pmass-turno-resumen" aria-label="Resumen del turno elegido">
+            <div class="pmass-turno-dato"><span>Horario</span><strong>@turno.HoraInicio.ToString("HH:mm")–@turno.HoraFin.ToString("HH:mm")@(turno.CruzaMedianoche ? " · día siguiente" : "")</strong></div>
+            <div class="pmass-turno-dato"><span>Refrigerio</span><strong>@turno.MinutosRefrigerio min@(detalleRefrigerio)</strong></div>
+            <div class="pmass-turno-dato"><span>Tolerancia de ingreso</span><strong>@turno.MinutosTolerancia min · hasta @turno.LimiteTolerancia.ToString("HH:mm")</strong></div>
+        </section>
+    }
+
+    @if (Model.Previsualizacion is { } prev)
+    {
+        <section class="tarjeta pmass-panel" aria-labelledby="titulo-resumen-cambios">
+            <h2 id="titulo-resumen-cambios">Resumen de cambios</h2>
+            <div class="pmass-resumen-cambios" aria-label="Totales de la previsualización">
+                <div class="pmass-metrica"><strong>@prev.TotalSeleccionados</strong> seleccionados</div>
+                <div class="pmass-metrica"><strong>@prev.Nuevos</strong><br />Nuevos</div>
+                <div class="pmass-metrica"><strong>@prev.SinCambio</strong><br />Sin cambio</div>
+                <div class="pmass-metrica"><strong>@prev.Conservados</strong><br />Conservados</div>
+                <div class="pmass-metrica"><strong>@prev.Reemplazos</strong><br />Reemplazos</div>
+                <div class="pmass-metrica"><strong>@prev.Bloqueados</strong><br />Bloqueados</div>
+            </div>
+
+            @if (prev.Bloqueados > 0)
+            {
+                <div class="aviso aviso-alerta" role="alert">
+                    Hay @prev.Bloqueados trabajador(es) con un conflicto que la autorización de reemplazo no resuelve. No se tocarán.
+                </div>
+            }
+            @if (prev.Conservados > 0)
+            {
+                <div class="aviso aviso-info" role="status">
+                    @prev.Conservados trabajador(es) tienen una programación distinta y se conservan íntegros. Marque su casilla
+                    "Autorizar reemplazo" más abajo y pulse "Actualizar previsualización" para reemplazarlos.
+                </div>
+            }
+            @if (prev.Nuevos == 0 && prev.Reemplazos == 0 && prev.Conservados == 0 && prev.Bloqueados == 0)
+            {
+                <div class="aviso aviso-info" role="status">No hay cambios nuevos para confirmar.</div>
+            }
+
+            <form method="post" asp-action="Confirmar" data-pmass-confirmacion-form>
+                <input type="hidden" name="op" value="@Model.Operacion" />
                 <input type="hidden" name="plantaId" value="@Model.PlantaId" />
                 <input type="hidden" name="turnoId" value="@Model.TurnoId" />
                 <input type="hidden" name="fechaEfectiva" value="@Model.FechaEfectiva.ToString("yyyy-MM-dd")" />
                 <input type="hidden" name="hash" value="@prev.Hash" />
-                <button type="submit" class="boton boton-primario"
-                        @(prev.Cambios == 0 ? "disabled" : "")>
-                    Confirmar @prev.Cambios cambio(s)
-                </button>
+
+                <div class="pmass-tabla">
+                    <table class="tabla">
+                        <thead>
+                            <tr>
+                                <th>Documento</th><th>Apellidos y nombres</th><th>Turno actual</th><th>Turno nuevo</th>
+                                <th>Fecha</th><th>Estado</th><th>Observación</th><th>Autorizar reemplazo</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var fila in prev.Filas)
+                            {
+                                <tr>
+                                    <td>@fila.Documento</td>
+                                    <td><strong>@fila.ApellidosNombres</strong></td>
+                                    <td>@(fila.CuadrillaActual ?? fila.TurnoActual ?? "—")</td>
+                                    <td>@fila.TurnoNuevo</td>
+                                    <td>@fila.FechaEfectiva.ToString("dd/MM/yyyy")</td>
+                                    <td><span class="etiqueta @ClaseEstado(fila.Estado)">@TextoEstado(fila.Estado)</span></td>
+                                    <td>@(fila.Observacion ?? "Sin observaciones")</td>
+                                    <td>
+                                        @if (fila.RequiereAutorizacion)
+                                        {
+                                            <label class="pmass-autorizar-reemplazo">
+                                                <input type="checkbox" name="autorizarReemplazo" value="@fila.TrabajadorId"
+                                                       checked="@(fila.Estado == EstadoFilaProgramacionMasiva.Reemplazo)" />
+                                                <span>Reemplazar</span>
+                                            </label>
+                                        }
+                                        else
+                                        {
+                                            <span aria-label="No aplica">—</span>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+
+                <div class="pmass-acciones-finales">
+                    <button type="submit" asp-action="Previsualizar" formnovalidate class="boton boton-secundario">
+                        Actualizar previsualización
+                    </button>
+
+                    @if (prev.Nuevos + prev.Reemplazos > 0)
+                    {
+                        <label class="pmass-confirmacion">
+                            <input type="checkbox" required />
+                            <span>
+                                He revisado el resumen y confirmo que se aplicarán <strong>@prev.Nuevos nuevo(s)</strong>
+                                y <strong>@prev.Reemplazos reemplazo(s)</strong> desde el @Model.FechaEfectiva.ToString("dd/MM/yyyy").
+                            </span>
+                        </label>
+                        <button type="submit" class="boton boton-primario pmass-acciones-formulario">
+                            Confirmar @(prev.Nuevos + prev.Reemplazos) cambio(s)
+                        </button>
+                    }
+                    else
+                    {
+                        <button type="submit" class="boton boton-primario" disabled>Sin cambios para confirmar</button>
+                    }
+                </div>
             </form>
 
-            <a class="boton boton-secundario" asp-action="Index">Cancelar</a>
-        </div>
-    </div>
+            <div class="pmass-acciones-finales">
+                <a class="boton boton-secundario" asp-action="Seleccion"
+                   asp-route-op="@Model.Operacion" asp-route-plantaId="@Model.PlantaId"
+                   asp-route-turnoId="@Model.TurnoId" asp-route-fechaEfectiva="@Model.FechaEfectiva.ToString("yyyy-MM-dd")"
+                   asp-route-pagina="1">Volver a selección</a>
+                <a class="boton boton-secundario" asp-action="Index">Cancelar operación</a>
+            </div>
+        </section>
+    }
+    else
+    {
+        <div class="tarjeta pmass-estado-vacio" role="alert">No fue posible obtener la previsualización. Vuelva a iniciar la operación.</div>
+    }
+</div>
+
+@section Scripts {
+    <script src="~/js/programacion-masiva.js" asp-append-version="true"></script>
 }

@@ -19,6 +19,12 @@ internal sealed class ServicioAjusteRefrigerio(
     {
         ArgumentNullException.ThrowIfNull(solicitud);
 
+        if (solicitud.MinutosDescuentoCorregido is < 0 or > 45)
+        {
+            throw new ReglaNegocioException(
+                "El descuento corregido debe estar entre 0 y 45 minutos.");
+        }
+
         var trabajador = await contexto.Trabajadores.AsNoTracking()
             .FirstOrDefaultAsync(t => t.Id == solicitud.TrabajadorId, cancelacion)
             .ConfigureAwait(false)
@@ -52,20 +58,36 @@ internal sealed class ServicioAjusteRefrigerio(
                 && a.Estado != EstadoAjusteRefrigerio.Cancelado, cancelacion)
             .ConfigureAwait(false);
 
-        // Snapshot del tareo existente para detectar staleness en recálculos posteriores.
-        // Si al aprobar no hay tareo aún calculado, los campos de snapshot quedan nulos y
-        // el primer cálculo los popula si el ajuste pasa por el motor.
+        // Si todavía no hay tareo, calcular primero la jornada sin este nuevo ajuste.
+        // El motor resuelve la versión histórica del turno y las marcas efectivas;
+        // así el snapshot automático y el contexto de aprobación son verificables.
+        if (apruebaDirectamente && calculo is not null
+            && existente?.Estado != EstadoAjusteRefrigerio.Aprobado
+            && !await contexto.TareosDiarios.AsNoTracking().AnyAsync(t =>
+                t.TrabajadorId == solicitud.TrabajadorId && t.PeriodoId == periodo.Id
+                && t.Fecha == solicitud.Fecha, cancelacion).ConfigureAwait(false))
+        {
+            await calculo.RecalcularJornadaAsync(
+                periodo.Id, solicitud.TrabajadorId, solicitud.Fecha, usuario, cancelacion)
+                .ConfigureAwait(false);
+        }
+
+        // Snapshot del tareo base para detectar cambios posteriores en el contexto.
         var tareoActual = await contexto.TareosDiarios.AsNoTracking()
             .FirstOrDefaultAsync(t => t.TrabajadorId == solicitud.TrabajadorId
                 && t.PeriodoId == periodo.Id && t.Fecha == solicitud.Fecha, cancelacion)
             .ConfigureAwait(false);
 
-        var descuentoAutomatico = solicitud.MinutosDescuentoAutomatico
-            ?? (tareoActual is not null
-                ? CalcularDescuentoAutomatico(tareoActual)
-                : null);
+        // En una edición, el tareo actual ya refleja el ajuste anterior; su diferencia
+        // entre horas brutas y trabajadas no representa el descuento automático base.
+        var descuentoAutomatico = existente?.Estado == EstadoAjusteRefrigerio.Aprobado
+            ? existente.MinutosDescuentoAutomatico
+            : solicitud.MinutosDescuentoAutomatico
+                ?? (tareoActual is not null
+                    ? CalcularDescuentoAutomatico(tareoActual)
+                    : null);
 
-        var minutosCorregidos = Math.Clamp(solicitud.MinutosDescuentoCorregido, 0, 45);
+        var minutosCorregidos = solicitud.MinutosDescuentoCorregido;
 
         AjusteRefrigerio ajuste;
         if (existente is not null)
@@ -170,6 +192,16 @@ internal sealed class ServicioAjusteRefrigerio(
         if (!periodo.EstaAbierto)
         {
             throw new PeriodoCerradoException(periodo.Codigo);
+        }
+
+        if (aprueba && calculo is not null
+            && !await contexto.TareosDiarios.AsNoTracking().AnyAsync(t =>
+                t.TrabajadorId == ajuste.TrabajadorId && t.PeriodoId == ajuste.PeriodoId
+                && t.Fecha == ajuste.Fecha, cancelacion).ConfigureAwait(false))
+        {
+            await calculo.RecalcularJornadaAsync(
+                ajuste.PeriodoId, ajuste.TrabajadorId, ajuste.Fecha, usuario, cancelacion)
+                .ConfigureAwait(false);
         }
 
         ajuste.Estado = aprueba

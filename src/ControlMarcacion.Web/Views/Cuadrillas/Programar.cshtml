@@ -1,111 +1,89 @@
+@using Microsoft.AspNetCore.Mvc.ViewFeatures
 @model ProgramarCuadrillaVm
 @{
     ViewData["Title"] = $"Programar {Model.Cuadrilla.Nombre}";
+    var datos = new ViewDataDictionary(ViewData);
+    datos.TemplateInfo.HtmlFieldPrefix = "Datos";
+    var traslado = Model.Operacion == OperacionCuadrilla.Traslado;
+    (OperacionCuadrilla Valor, string Nombre)[] operaciones =
+    [
+        (OperacionCuadrilla.Permanente, "Permanente"), (OperacionCuadrilla.Temporal, "Temporal"),
+        (OperacionCuadrilla.Sustitucion, "Sustitución parcial"), (OperacionCuadrilla.Traslado, "Traslado temporal")
+    ];
 }
-
 <div class="titulo-pagina">
     <h1>@ViewData["Title"]</h1>
-    <a class="boton boton-secundario" asp-action="Detalle" asp-route-id="@Model.Cuadrilla.Id">Volver a la cuadrilla</a>
+    <a class="boton boton-secundario" asp-action="Detalle" asp-route-id="@Model.Cuadrilla.Id">Volver al detalle</a>
 </div>
-
-<form method="post" asp-action="Programar">
-    @Html.AntiForgeryToken()
-    <input type="hidden" asp-for="Datos.CuadrillaId" />
-
-    @if (!ViewData.ModelState.IsValid)
+<nav class="cuad-pestanas" aria-label="Operación de programación">
+    @foreach (var opcion in operaciones)
     {
-        <div class="aviso aviso-error" role="alert">
-            <strong>No se pudo programar. Revise lo siguiente:</strong>
-            <ul>
-                @foreach (var error in ViewData.ModelState.Values.SelectMany(v => v.Errors))
-                {
-                    <li>@error.ErrorMessage</li>
-                }
-            </ul>
-        </div>
+        <a asp-action="Programar" asp-route-id="@Model.Cuadrilla.Id" asp-route-operacion="@opcion.Valor" asp-route-fecha="@Model.Datos.Desde?.ToString("yyyy-MM-dd")"
+           aria-current="@(Model.Operacion == opcion.Valor ? "page" : null)">@opcion.Nombre</a>
     }
-
-    <div class="tarjeta">
-        <h2>Desde cuándo</h2>
-        <div class="rejilla">
-            <div class="campo">
-                <label asp-for="Datos.Desde">Rige desde</label>
-                <input asp-for="Datos.Desde" type="date" />
-                <span class="error-campo" asp-validation-for="Datos.Desde"></span>
-                <small class="texto-suave">
-                    Ese día empieza el <strong>primer tramo</strong> del ciclo. Lo anterior sigue
-                    calculándose con la programación que regía entonces. Puede ser una fecha pasada
-                    —si la rotación ya ocurrió— mientras no caiga en un periodo cerrado.
-                </small>
-            </div>
-        </div>
-
-        @if (Model.Cuadrilla.ProgramacionVigente is { } vigente)
+</nav>
+<form method="post" asp-action="Programar" data-cuad-form
+      data-cuad-traslado-url="@(traslado ? Url.Action("OpcionesTraslado", new { id = Model.Cuadrilla.Id }) : null)">
+    <input type="hidden" asp-for="Datos.CuadrillaId" />
+    <input type="hidden" name="Operacion" value="@Model.Operacion" />
+    <partial name="_ErroresOperacion" />
+    <section class="tarjeta" aria-labelledby="programar-campos">
+        <h2 id="programar-campos">@operaciones.First(o => o.Valor == Model.Operacion).Nombre</h2>
+        @if (traslado)
         {
-            <p class="nota-pie">
-                Hoy rige <strong>@vigente.Ciclo</strong>, desde el
-                @vigente.FechaInicio.ToString("dd/MM/yyyy"). Se cerrará el día anterior a la fecha
-                que elija; si empezaba ese día o después, queda reemplazada entera y pasa al
-                historial como dada de baja.
-            </p>
+            <p>La cuadrilla destino aplica su fase vigente. Si la membresía original sigue vigente al terminar, el retorno es automático.</p>
+            <div class="rejilla cuad-campos">
+                <div class="campo"><label asp-for="Datos.Desde">Fecha inicial</label><input asp-for="Datos.Desde" type="date" required data-cuad-fecha /></div>
+                <div class="campo"><label asp-for="Datos.Hasta">Fecha final inclusiva</label><input asp-for="Datos.Hasta" type="date" required /></div>
+                <div class="campo">
+                    <label asp-for="TrabajadorId">Integrante de la cuadrilla de origen</label>
+                    <select asp-for="TrabajadorId" required data-cuad-integrantes>
+                        <option value="">Seleccione…</option>
+                        @foreach (var persona in Model.Integrantes)
+                        {
+                            <option value="@persona.TrabajadorId">@persona.Nombre · @persona.NumeroDocumento</option>
+                        }
+                    </select>
+                </div>
+                <div class="campo">
+                    <label asp-for="DestinoId">Cuadrilla destino</label>
+                    <select asp-for="DestinoId" required>
+                        <option value="">Seleccione…</option>
+                        @foreach (var destino in Model.Destinos)
+                        {
+                            <option value="@destino.Id">@destino.Codigo · @destino.Nombre</option>
+                        }
+                    </select>
+                </div>
+                <div class="campo"><label asp-for="Motivo">Motivo</label><textarea asp-for="Motivo" maxlength="300" required></textarea></div>
+            </div>
+            <p data-cuad-opciones-estado role="status"></p>
+            <noscript><button class="boton boton-secundario" name="paso" value="opciones" formnovalidate>Actualizar integrantes</button></noscript>
         }
-    </div>
-
-    <div class="tarjeta">
-        <h2>Ciclo</h2>
-        <p class="subtitulo">
-            La secuencia se ejecuta una sola vez en este orden. Un descanso es explícito,
-            dura un día y no utiliza un turno ficticio. Deje vacías las filas que no use.
-        </p>
-
-        <div class="tabla-contenedor">
-            <table class="tabla">
-                <thead>
-                    <tr>
-                        <th>#</th>
-                        <th>Tipo</th>
-                        <th>Turno</th>
-                        <th>Días</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    @for (var i = 0; i < Model.Datos.Tramos.Count; i++)
-                    {
-                        var tramo = Model.Datos.Tramos[i];
-                        <tr>
-                            <td>@(i + 1)</td>
-                            <td>
-                                <select name="Datos.Tramos[@i].Tipo" class="tipo-tramo" data-fila="@i">
-                                    <option value="Trabajo" selected="@(tramo.Tipo == TipoTramoRotacion.Trabajo)">Trabajo</option>
-                                    <option value="Descanso" selected="@(tramo.Tipo == TipoTramoRotacion.Descanso)">Descanso</option>
-                                </select>
-                            </td>
-                            <td>
-                                <select name="Datos.Tramos[@i].TurnoId" class="select-buscable turno-tramo" data-fila="@i">
-                                    <option value="">—</option>
-                                    @foreach (var turno in Model.Turnos)
-                                    {
-                                        <option value="@turno.Id" selected="@(turno.Id == tramo.TurnoId)">@turno.Nombre</option>
-                                    }
-                                </select>
-                            </td>
-                            <td>
-                                <input name="Datos.Tramos[@i].Dias" class="dias-tramo" data-fila="@i" type="number" min="1" max="366"
-                                       value="@tramo.Dias" placeholder="14" />
-                            </td>
-                        </tr>
-                    }
-                </tbody>
-            </table>
-        </div>
-    </div>
-
+        else
+        {
+            @if (Model.Operacion == OperacionCuadrilla.Sustitucion)
+            {
+                <p>El reemplazo se limita al intervalo autorizado. Revise los turnos y las fechas antes de confirmar.</p>
+            }
+            <partial name="_CamposRotacion" model="Model.Datos" view-data="datos" />
+        }
+    </section>
+    @if (Model.Revision is { } revision)
+    {
+        <partial name="_RevisionOperacion" model="revision" />
+        <input type="hidden" name="Comprobante" value="@Model.Comprobante" />
+        <label class="cuad-confirmar"><input type="checkbox" name="Confirma" value="true" required /> Autorizo aplicar la propuesta revisada</label>
+    }
     <div class="acciones">
-        <button type="submit" class="boton boton-primario">Programar</button>
+        <button type="submit" class="boton boton-primario">@(Model.Revision is null ? "Revisar propuesta" : "Confirmar operación")</button>
+        @if (Model.Revision is not null)
+        {
+            <button class="boton boton-secundario" type="submit" name="paso" value="revisar" formnovalidate>Volver a revisar</button>
+        }
         <a class="boton boton-secundario" asp-action="Detalle" asp-route-id="@Model.Cuadrilla.Id">Cancelar</a>
     </div>
 </form>
-
 @section Scripts {
     <script src="~/js/programacion-cuadrilla.js" asp-append-version="true"></script>
 }

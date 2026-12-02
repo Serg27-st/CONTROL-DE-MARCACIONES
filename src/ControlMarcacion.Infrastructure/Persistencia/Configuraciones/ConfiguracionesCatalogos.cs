@@ -1,4 +1,5 @@
 using ControlMarcacion.Domain.Catalogos;
+using ControlMarcacion.Domain.Personal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -147,8 +148,21 @@ public class ProgramacionCuadrillaConfiguracion : IEntityTypeConfiguration<Progr
 {
     public void Configure(EntityTypeBuilder<ProgramacionCuadrilla> builder)
     {
-        builder.ToTable("ProgramacionCuadrilla");
+        builder.ToTable("ProgramacionCuadrilla", tabla =>
+        {
+            tabla.HasCheckConstraint("CK_programacion_cuadrilla_modalidad", "modalidad IN (0, 1)");
+            tabla.HasCheckConstraint("CK_programacion_cuadrilla_tipo_vigencia",
+                "(tipo_vigencia = 0 AND programacion_origen_id IS NULL) OR " +
+                "(tipo_vigencia IN (1, 2) AND programacion_origen_id IS NOT NULL AND programacion_origen_id <> id " +
+                "AND (tipo_vigencia <> 1 OR (fecha_fin IS NOT NULL AND fecha_fin >= fecha_inicio)))");
+        });
         builder.HasKey(p => p.Id);
+        builder.Property(p => p.Modalidad).HasConversion<int>()
+            .HasDefaultValue(ModalidadProgramacionCuadrilla.Finita);
+        builder.Property(p => p.TipoVigencia).HasConversion<int>()
+            .HasDefaultValue(TipoVigenciaProgramacionCuadrilla.Habitual);
+        builder.HasOne(p => p.ProgramacionOrigen).WithMany()
+            .HasForeignKey(p => p.ProgramacionOrigenId).OnDelete(DeleteBehavior.Restrict);
 
         // El motor busca la programación vigente de cada cuadrilla en cada fecha.
         builder.HasIndex(p => new { p.CuadrillaId, p.FechaInicio, p.FechaFin });
@@ -160,6 +174,47 @@ public class ProgramacionCuadrillaConfiguracion : IEntityTypeConfiguration<Progr
 
         // Propiedad calculada: no se persiste.
         builder.Ignore(p => p.DiasDelCiclo);
+    }
+}
+
+public class SustitucionTemporalCuadrillaConfiguracion :
+    IEntityTypeConfiguration<SustitucionTemporalCuadrilla>,
+    IEntityTypeConfiguration<DerivacionProgramacionCuadrilla>,
+    IEntityTypeConfiguration<ImpactoSustitucionCuadrilla>
+{
+    public void Configure(EntityTypeBuilder<SustitucionTemporalCuadrilla> builder)
+    {
+        builder.ToTable("SustitucionTemporalCuadrilla", tabla =>
+            tabla.HasCheckConstraint("CK_sustitucion_cuadrilla_fechas", "desde <= hasta"));
+        builder.HasOne<Cuadrilla>().WithMany().HasForeignKey(f => f.CuadrillaId)
+            .OnDelete(DeleteBehavior.Restrict);
+    }
+
+    public void Configure(EntityTypeBuilder<DerivacionProgramacionCuadrilla> builder)
+    {
+        builder.ToTable("DerivacionProgramacionCuadrilla", tabla =>
+            tabla.HasCheckConstraint("CK_derivacion_cuadrilla_valida",
+                "fuente_id <> resultante_id AND tipo IN (1, 2, 3)"));
+        builder.HasKey(d => new { d.SustitucionId, d.ResultanteId, d.FuenteId, d.Tipo });
+        builder.Property(d => d.Tipo).HasConversion<int>();
+        builder.HasOne(d => d.Sustitucion).WithMany(s => s.Derivaciones)
+            .HasForeignKey(d => d.SustitucionId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(d => d.Fuente).WithMany().HasForeignKey(d => d.FuenteId)
+            .OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(d => d.Resultante).WithMany().HasForeignKey(d => d.ResultanteId)
+            .OnDelete(DeleteBehavior.Restrict);
+    }
+
+    public void Configure(EntityTypeBuilder<ImpactoSustitucionCuadrilla> builder)
+    {
+        builder.ToTable("ImpactoSustitucionCuadrilla", tabla =>
+            tabla.HasCheckConstraint("CK_impacto_sustitucion_cuadrilla_valido", "desde <= hasta AND antes <> despues"));
+        builder.HasKey(i => new { i.SustitucionId, i.TrabajadorId, i.Desde });
+        builder.HasIndex(i => new { i.TrabajadorId, i.Desde, i.Hasta });
+        builder.HasOne(i => i.Sustitucion).WithMany(s => s.Impactos)
+            .HasForeignKey(i => i.SustitucionId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<Trabajador>().WithMany().HasForeignKey(i => i.TrabajadorId)
+            .OnDelete(DeleteBehavior.Restrict);
     }
 }
 

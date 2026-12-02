@@ -122,7 +122,14 @@ internal sealed class ServicioPeriodos(MarcacionDbContext contexto) : IServicioP
         return periodo.Id;
     }
 
-    public async Task CerrarAsync(long id, string usuario, CancellationToken cancelacion = default)
+    public Task CerrarAsync(long id, string usuario, CancellationToken cancelacion = default) =>
+        contexto.EjecutarEscrituraSqliteAsync(async () =>
+        {
+            await CerrarEnTransaccionAsync(id, usuario, cancelacion).ConfigureAwait(false);
+            return true;
+        }, "cerraba el periodo", cancelacion);
+
+    private async Task CerrarEnTransaccionAsync(long id, string usuario, CancellationToken cancelacion)
     {
         var periodo = await BuscarAsync(id, cancelacion).ConfigureAwait(false);
 
@@ -141,6 +148,15 @@ internal sealed class ServicioPeriodos(MarcacionDbContext contexto) : IServicioP
                 "Actívelo primero si realmente corresponde cerrarlo.");
         }
 
+        var afectados = await new DetectorTareosAfectados(contexto)
+            .DetectarAsync(periodo.FechaInicio, periodo.FechaFin, null, cancelacion).ConfigureAwait(false);
+        if (afectados.Hay || afectados.VigenciaIndeterminada)
+        {
+            throw new ReglaNegocioException(afectados.Hay
+                ? "El tareo tiene cambios de programación pendientes de recálculo."
+                : "La vigencia del tareo es indeterminada: revise la programación y los contextos de cálculo antes de cerrar el periodo.");
+        }
+
         periodo.Estado = EstadoPeriodo.Cerrado;
         periodo.CerradoEn = DateTime.Now;
         periodo.CerradoPor = usuario;
@@ -151,7 +167,7 @@ internal sealed class ServicioPeriodos(MarcacionDbContext contexto) : IServicioP
         // es justamente lo que se quiere al cerrar el mes.
         periodo.Version++;
 
-        await GuardarConcurrenteAsync(periodo, "cerraba el periodo", cancelacion).ConfigureAwait(false);
+        await contexto.SaveChangesAsync(cancelacion).ConfigureAwait(false);
     }
 
     public async Task ReabrirAsync(
@@ -206,6 +222,12 @@ internal sealed class ServicioPeriodos(MarcacionDbContext contexto) : IServicioP
             throw await contexto
                 .ExplicarChoqueAsync(periodo.Id, queSeEstabaHaciendo, cancelacion)
                 .ConfigureAwait(false);
+        }
+        catch (Exception error) when (GuardiaDePeriodo.EsContencionSqlite(error))
+        {
+            contexto.ChangeTracker.Clear();
+            throw new ReglaNegocioException(
+                "Otra operación tiene el período ocupado. No se guardó nada. Actualice la pantalla y vuelva a intentarlo.");
         }
     }
 

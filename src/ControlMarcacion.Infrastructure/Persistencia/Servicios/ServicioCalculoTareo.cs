@@ -39,7 +39,7 @@ internal sealed partial class ServicioCalculoTareo(
     /// incompleto. Es amplio pero acotado: sin tope, la salida de un día podría capturarse
     /// como entrada del siguiente.
     /// </remarks>
-    private static readonly TimeSpan MargenSalida = TimeSpan.FromHours(6);
+    internal static readonly TimeSpan MargenSalida = TimeSpan.FromHours(6);
     private readonly ConsultaContextoLaboral consultaContextoLaboral = new(contexto);
 
     public async Task<ResultadoRecalculo> RecalcularPeriodoAsync(
@@ -56,12 +56,48 @@ internal sealed partial class ServicioCalculoTareo(
         CancellationToken cancelacion = default) =>
         await RecalcularAsync(periodoId, trabajadorId, fecha, usuario, cancelacion).ConfigureAwait(false);
 
-    private async Task<ResultadoRecalculo> RecalcularAsync(
-        long periodoId,
-        long? trabajadorObjetivo,
-        DateOnly? fechaObjetivo,
-        string usuario,
-        CancellationToken cancelacion)
+    public Task<TareosAfectados> DetectarAfectadosAsync(long periodoId, CancellationToken cancelacion = default) =>
+        ResolvedorProgramacionEfectiva.EnLecturaAsync(contexto,
+            () => DetectarEnInstantaneaAsync(periodoId, cancelacion), cancelacion);
+
+    private async Task<TareosAfectados> DetectarEnInstantaneaAsync(long periodoId, CancellationToken cancelacion)
+    {
+        var periodo = await contexto.Periodos
+            .AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == periodoId, cancelacion)
+            .ConfigureAwait(false)
+            ?? throw new RecursoNoEncontradoException("el periodo", periodoId);
+
+        // Misma población que recalcula RecalcularAsync: los vínculos que se solapan con el
+        // periodo y, para un ADMINISTRADOR, solo sus plantas.
+        var plantasVisibles = await alcance.PlantasVisiblesAsync(cancelacion).ConfigureAwait(false);
+        var historias = await consultaContextoLaboral
+            .CargarRangoAsync(periodo.FechaInicio, periodo.FechaFin, cancelacion: cancelacion)
+            .ConfigureAwait(false);
+
+        var ids = historias
+            .Where(par => plantasVisibles is null
+                          || par.Value.EnRango(periodo.FechaInicio, periodo.FechaFin)
+                              .SelectMany(p => p.Plantas)
+                              .Any(a => a.FechaInicio <= periodo.FechaFin
+                                        && (a.FechaFin is null || a.FechaFin >= periodo.FechaInicio)
+                                        && plantasVisibles.Contains(a.PlantaId)))
+            .Select(par => par.Key)
+            .ToList();
+
+        return await new DetectorTareosAfectados(contexto)
+            .DetectarAsync(periodo.FechaInicio, periodo.FechaFin, ids, cancelacion, plantasVisibles)
+            .ConfigureAwait(false);
+    }
+
+    private Task<ResultadoRecalculo> RecalcularAsync(
+        long periodoId, long? trabajadorObjetivo, DateOnly? fechaObjetivo, string usuario, CancellationToken cancelacion) =>
+        contexto.EjecutarEscrituraSqliteAsync(
+            () => RecalcularEnInstantaneaAsync(periodoId, trabajadorObjetivo, fechaObjetivo, usuario, cancelacion),
+            "recalculaba el tareo", cancelacion);
+
+    private async Task<ResultadoRecalculo> RecalcularEnInstantaneaAsync(
+        long periodoId, long? trabajadorObjetivo, DateOnly? fechaObjetivo, string usuario, CancellationToken cancelacion)
     {
         var periodo = await contexto.Periodos
             .FirstOrDefaultAsync(p => p.Id == periodoId, cancelacion)
@@ -183,58 +219,10 @@ internal sealed partial class ServicioCalculoTareo(
             .GroupBy(m => m.TrabajadorId!.Value)
             .ToDictionary(g => g.Key, g => g.Select(m => m.Marca).OrderBy(m => m.FechaHora).ToList());
 
-        var asignaciones = await contexto.AsignacionesTurno
-            .AsNoTracking()
-            .Where(a => ids.Contains(a.TrabajadorId))
-            .Select(a => new AsignacionVigente(a.TrabajadorId, a.TurnoId, a.CuadrillaId, a.FechaInicio, a.FechaFin))
-            .ToListAsync(cancelacion)
-            .ConfigureAwait(false);
-
-        // Quien integra una cuadrilla no tiene turno propio: el de cada día sale del ciclo que
-        // la cuadrilla tenía programado en esa fecha. Solo las programaciones activas; una
-        // reemplazada entera quedó de baja y ya no cuenta.
-        var cuadrillaIds = asignaciones
-            .Where(a => a.CuadrillaId is not null)
-            .Select(a => a.CuadrillaId!.Value)
-            .Distinct()
-            .ToList();
-
-        var programaciones = cuadrillaIds.Count == 0
-            ? []
-            : await contexto.ProgramacionesCuadrilla
-                .AsNoTracking()
-                .Include(p => p.Tramos)
-                .Include(p => p.Cuadrilla)
-                .Where(p => p.Activo
-                            && cuadrillaIds.Contains(p.CuadrillaId)
-                            && p.FechaInicio <= periodo.FechaFin.AddDays(1)
-                            && (p.FechaFin == null || p.FechaFin >= periodo.FechaInicio.AddDays(-1)))
-                .ToListAsync(cancelacion)
-                .ConfigureAwait(false);
-
-        var programacionesPorCuadrilla = programaciones
-            .GroupBy(p => p.CuadrillaId)
-            .ToDictionary(g => g.Key, g => g.OrderByDescending(p => p.FechaInicio).ToList());
-
-        var turnos = await contexto.Turnos
-            .AsNoTracking()
-            .Include(t => t.PlantasHabilitadas)
-            .ToDictionaryAsync(t => t.Id, cancelacion)
-            .ConfigureAwait(false);
-
-        // El horario del turno también tiene vigencia por fecha: recalcular julio usa el
-        // horario que regía en julio, no el que alguien dejó en el catálogo en octubre. Se
-        // traen las versiones que se solapan con el periodo, más las que cubren el día
-        // previo, que es el que siembra la jornada nocturna de arrastre.
-        var versiones = await contexto.VersionesTurno
-            .AsNoTracking()
-            .Where(v => v.Activo
-                        && v.FechaInicio <= periodo.FechaFin.AddDays(1)
-                        && (v.FechaFin == null || v.FechaFin >= periodo.FechaInicio.AddDays(-1)))
-            .ToListAsync(cancelacion)
-            .ConfigureAwait(false);
-
-        var horarios = new HorariosPorFecha(turnos, versiones);
+        var desdeResolucion = periodo.FechaInicio.AddDays(-1);
+        var hastaResolucion = periodo.FechaFin.AddDays(1);
+        var lote = await new ResolvedorProgramacionEfectiva(contexto)
+            .CargarAsync(ids, desdeResolucion, hastaResolucion, cancelacion).ConfigureAwait(false);
 
         // Candidatos para detectar que el turno asignado no es el que se trabajó: los
         // habilitados en la planta de la persona. Un turno sin plantas habilitadas aplica a
@@ -249,7 +237,7 @@ internal sealed partial class ServicioCalculoTareo(
             .Distinct()
             .ToDictionary(
                 plantaId => plantaId,
-                plantaId => (IReadOnlyList<Turno>)turnos.Values
+                plantaId => (IReadOnlyList<Turno>)lote.Catalogo.Turnos.Values
                     .Where(t => t.Activo
                                 && (t.PlantasHabilitadas.Count == 0
                                     || t.PlantasHabilitadas.Any(p => p.PlantaId == plantaId)))
@@ -265,7 +253,9 @@ internal sealed partial class ServicioCalculoTareo(
 
         var feriados = await contexto.Feriados
             .AsNoTracking()
-            .Where(f => f.Activo && f.Fecha >= periodo.FechaInicio && f.Fecha <= periodo.FechaFin)
+            // Un día más allá del periodo: la última jornada nocturna puede terminar dentro de un
+            // feriado del periodo siguiente, y esos minutos van al 100 % (F6-R3.2).
+            .Where(f => f.Activo && f.Fecha >= periodo.FechaInicio && f.Fecha <= periodo.FechaFin.AddDays(1))
             .Select(f => new { f.Fecha, f.PlantaId })
             .ToListAsync(cancelacion)
             .ConfigureAwait(false);
@@ -372,14 +362,10 @@ internal sealed partial class ServicioCalculoTareo(
             // parece: las que al final del día NO están aquí son las que el turno dejó
             // fuera, y esas son las que hay que declarar en vez de descartar en silencio.
             var reclamadas = new HashSet<long>();
-            var desdeResolucion = periodo.FechaInicio.AddDays(-1);
-            var hastaResolucion = periodo.FechaFin.AddDays(1);
-            var resoluciones = new Dictionary<DateOnly, TurnoResuelto>();
-
+            var resoluciones = new Dictionary<DateOnly, ProgramacionEfectiva>();
             for (var dia = desdeResolucion; dia <= hastaResolucion; dia = dia.AddDays(1))
             {
-                resoluciones[dia] = ResolverTurno(
-                    asignaciones, horarios, programacionesPorCuadrilla, trabajador.Id, dia);
+                resoluciones[dia] = lote.Resolver(trabajador.Id, dia);
             }
 
             // BD-01, fase 1: todas las jornadas con turno reclaman antes que cualquier
@@ -396,8 +382,11 @@ internal sealed partial class ServicioCalculoTareo(
                     continue;
                 }
 
+                var siguiente = resoluciones.GetValueOrDefault(dia.AddDays(1));
                 var seleccionadas = MarcacionesDeLaJornada(
-                    marcasDelTrabajador, resuelto.Turno, dia, finJornadaAnterior, reclamadas);
+                    marcasDelTrabajador, resuelto.Turno, dia, finJornadaAnterior, reclamadas,
+                    siguiente?.Turno, resuelto.EsDescanso,
+                    siguiente is { Estado: EstadoProgramacionDiaria.Trabajo, EsDescanso: false, Turno: not null });
                 marcasDeJornadas[dia] = seleccionadas;
                 reclamadas.UnionWith(seleccionadas.Select(m => m.Id));
                 finJornadaAnterior = MasTardia(
@@ -450,12 +439,12 @@ internal sealed partial class ServicioCalculoTareo(
                 {
                     Fecha = fecha,
                     Turno = turno,
-                    OrigenTurno = resuelto.Origen,
-                    MotivoSinTurno = resuelto.MotivoSinTurno,
+                    OrigenTurno = TextoOrigen(resuelto),
+                    MotivoSinTurno = resuelto.Diagnostico,
                     EsDescansoProgramado = resuelto.Estado == EstadoProgramacionDiaria.DescansoProgramado,
                     EsTrabajoProgramadoEnRotacion =
                         resuelto.Estado == EstadoProgramacionDiaria.Trabajo
-                        && resuelto.ProgramacionId is not null,
+                        && resuelto.Origen == OrigenProgramacionEfectiva.Cuadrilla,
                     EsDescansoSustitutorio = esDescansoSustitutorio,
                     FechaFeriadoCompensado = esDescansoSustitutorio
                         ? fechaFeriadoCompensado
@@ -464,6 +453,8 @@ internal sealed partial class ServicioCalculoTareo(
                     TieneVinculo = contextoLaboral is not null,
                     EsFeriado = feriados.Any(f => f.Fecha == fecha
                                                   && (f.PlantaId is null || f.PlantaId == contextoLaboral?.PlantaId)),
+                    EsFeriadoDiaSiguiente = feriados.Any(f => f.Fecha == fecha.AddDays(1)
+                                                              && (f.PlantaId is null || f.PlantaId == contextoLaboral?.PlantaId)),
                     Marcaciones = deLaJornada.Select(m => m.FechaHora).ToList(),
                     MarcacionesFueraVentana = SinReclamar(marcasDelTrabajador, reclamadas, fecha),
                     SinCoberturaDeCarga = SinCobertura(vigenciasPorTrabajador, aparatosSinCarga, trabajador.Id, fecha),
@@ -491,7 +482,10 @@ internal sealed partial class ServicioCalculoTareo(
                     // Se actualiza en sitio, nunca se borra y se vuelve a insertar: eso es
                     // lo que hace el recálculo idempotente y conserva el id que puedan
                     // estar referenciando las justificaciones.
-                    Volcar(resultado, tareo, turno, usuario);
+                    Volcar(
+                        resultado, tareo, resuelto,
+                        resoluciones[fecha.AddDays(-1)], resoluciones[fecha.AddDays(1)],
+                        usuario);
                     actualizados++;
                 }
                 else
@@ -504,7 +498,10 @@ internal sealed partial class ServicioCalculoTareo(
                         CreadoPor = usuario
                     };
 
-                    Volcar(resultado, tareo, turno, usuario);
+                    Volcar(
+                        resultado, tareo, resuelto,
+                        resoluciones[fecha.AddDays(-1)], resoluciones[fecha.AddDays(1)],
+                        usuario);
                     await contexto.TareosDiarios.AddAsync(tareo, cancelacion).ConfigureAwait(false);
                     creados++;
                 }
@@ -518,16 +515,7 @@ internal sealed partial class ServicioCalculoTareo(
         // transacción, o entra completo o no entra nada.
         contexto.AfirmarAbierto(periodo);
 
-        try
-        {
-            await contexto.SaveChangesAsync(cancelacion).ConfigureAwait(false);
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            throw await contexto
-                .ExplicarChoqueAsync(periodo.Id, "recalculaba el tareo", cancelacion)
-                .ConfigureAwait(false);
-        }
+        await contexto.SaveChangesAsync(cancelacion).ConfigureAwait(false);
 
         // El recálculo es la operación que reescribe el tareo entero de un periodo y no deja
         // rastro en la auditoría, porque TareoDiario está excluido a propósito (es derivado y
@@ -944,22 +932,11 @@ internal sealed partial class ServicioCalculoTareo(
                     ? t.MinutosExtra35
                     : 0),
                 Nocturnos = g.Sum(t => t.MinutosNocturnos),
+                // El remanente al 100 % de un día laborable (sábado→domingo, o jornada que entra a un
+                // feriado) se suma aparte, abajo: según el caso es descanso semanal o feriado.
                 Descanso = g.Sum(t => t.TipoDiaNoLaborable == TipoDiaNoLaborable.DescansoSemanal
                     ? t.MinutosTrabajados
-                    // Una jornada sabatina que entra al domingo conserva FechaJornada y
-                    // TipoDiaNoLaborable=Ninguno. Su HE100 es el remanente físico que no
-                    // pertenece a ordinario, HE25 ni HE35.
-                    : t.TipoDiaNoLaborable == TipoDiaNoLaborable.Ninguno
-                        ? (t.MinutosTrabajados
-                           - t.MinutosOrdinarios
-                           - t.MinutosExtra25
-                           - t.MinutosExtra35 > 0
-                            ? t.MinutosTrabajados
-                              - t.MinutosOrdinarios
-                              - t.MinutosExtra25
-                              - t.MinutosExtra35
-                            : 0)
-                        : 0),
+                    : 0),
                 Feriado = g.Sum(t => t.TipoDiaNoLaborable == TipoDiaNoLaborable.Feriado
                                       && !contexto.DescansosSustitutorios.Any(d =>
                                           d.Activo
@@ -992,6 +969,97 @@ internal sealed partial class ServicioCalculoTareo(
                 periodo.Id, periodo.Codigo, periodo.FechaInicio, periodo.FechaFin, 0, [], []);
         }
 
+        // Días con reparto por tramo calendario (F6-R3.2) o con remanente al 100 % sobre un día
+        // laborable: pocos por periodo, así que se resuelven en memoria con la misma regla que los
+        // libros (ProyeccionAl100) en vez de repetirla en SQL.
+        var candidatos = await consultaTareos
+            .Where(t => t.MinutosTrabajados > 0
+                        && ((t.TipoDiaNoLaborable == TipoDiaNoLaborable.Feriado
+                             && t.MinutosOrdinarios + t.MinutosExtra25 + t.MinutosExtra35 > 0)
+                            || (t.TipoDiaNoLaborable == TipoDiaNoLaborable.Ninguno
+                                && t.MinutosTrabajados - t.MinutosOrdinarios
+                                   - t.MinutosExtra25 - t.MinutosExtra35 > 0)))
+            .Select(t => new
+            {
+                t.TrabajadorId,
+                t.Fecha,
+                t.SalidaReal,
+                t.TipoDiaNoLaborable,
+                t.MinutosTrabajados,
+                t.MinutosOrdinarios,
+                t.MinutosExtra25,
+                t.MinutosExtra35,
+                t.MinutosNocturnos,
+                t.MinutosExtra25Nocturnos,
+                t.MinutosExtra35Nocturnos
+            })
+            .ToListAsync(cancelacion)
+            .ConfigureAwait(false);
+
+        var ordinariosTotal = totales.Ordinarios;
+        var extra25Total = totales.Extra25;
+        var extra35Total = totales.Extra35;
+        var descansoTotal = totales.Descanso;
+        var feriadoTotal = totales.Feriado;
+
+        if (candidatos.Count > 0)
+        {
+            var sustituidos = (await contexto.DescansosSustitutorios
+                    .AsNoTracking()
+                    .Where(d => d.Activo && d.Estado == EstadoDescansoSustitutorio.Otorgado)
+                    .Select(d => new { d.TrabajadorId, d.FechaFeriadoOrigen })
+                    .ToListAsync(cancelacion)
+                    .ConfigureAwait(false))
+                .Select(d => (d.TrabajadorId, d.FechaFeriadoOrigen))
+                .ToHashSet();
+
+            foreach (var d in candidatos)
+            {
+                var cien = ProyeccionAl100.De(
+                    ProyeccionAl100.Modo.PorTramoCalendario, d.Fecha, d.TipoDiaNoLaborable, d.SalidaReal,
+                    d.MinutosTrabajados, d.MinutosOrdinarios, d.MinutosExtra25, d.MinutosExtra35,
+                    d.MinutosNocturnos, d.MinutosExtra25Nocturnos, d.MinutosExtra35Nocturnos);
+
+                if (d.TipoDiaNoLaborable == TipoDiaNoLaborable.Feriado)
+                {
+                    // Feriado que sigue en un día hábil: lo ordinario/25/35 es el tramo posterior y deja
+                    // de ser «feriado trabajado».
+                    if (!cien.AportaOrdinariosYExtras)
+                    {
+                        continue;
+                    }
+
+                    ordinariosTotal += d.MinutosOrdinarios;
+                    extra25Total += d.MinutosExtra25;
+                    extra35Total += d.MinutosExtra35;
+
+                    if (!sustituidos.Contains((d.TrabajadorId, d.Fecha)))
+                    {
+                        feriadoTotal -= d.MinutosOrdinarios + d.MinutosExtra25 + d.MinutosExtra35;
+                    }
+
+                    continue;
+                }
+
+                // Laborable con remanente al 100 %. El sábado que entra al domingo es descanso semanal
+                // trabajado (como antes); una jornada que termina dentro de un feriado es feriado.
+                var restoLaborable = d.MinutosTrabajados - d.MinutosOrdinarios - d.MinutosExtra25 - d.MinutosExtra35;
+                var cruzaAlDiaSiguiente = d.SalidaReal is { } salida && DateOnly.FromDateTime(salida) > d.Fecha;
+
+                if (d.Fecha.DayOfWeek != DayOfWeek.Saturday && cruzaAlDiaSiguiente && cien.Minutos > 0)
+                {
+                    if (!sustituidos.Contains((d.TrabajadorId, d.Fecha.AddDays(1))))
+                    {
+                        feriadoTotal += restoLaborable;
+                    }
+                }
+                else
+                {
+                    descansoTotal += restoLaborable;
+                }
+            }
+        }
+
         // Las tasas se resuelven por la fecha de INICIO del periodo: es la que fija con qué
         // reglas se liquida el mes completo.
         var tasas = await contexto.TasasSobretasa
@@ -1020,13 +1088,13 @@ internal sealed partial class ServicioCalculoTareo(
             periodo.Codigo,
             periodo.FechaInicio,
             periodo.FechaFin,
-            totales.Ordinarios,
+            ordinariosTotal,
             [
-                Armar(ConceptoSobretasa.HoraExtraPrimerasDos, "Horas extras, primeras 2 h", totales.Extra25),
-                Armar(ConceptoSobretasa.HoraExtraAdicionales, "Horas extras adicionales", totales.Extra35),
+                Armar(ConceptoSobretasa.HoraExtraPrimerasDos, "Horas extras, primeras 2 h", extra25Total),
+                Armar(ConceptoSobretasa.HoraExtraAdicionales, "Horas extras adicionales", extra35Total),
                 Armar(ConceptoSobretasa.TrabajoNocturno, "Trabajo nocturno (22:00–06:00)", totales.Nocturnos),
-                Armar(ConceptoSobretasa.DescansoSemanalTrabajado, "Descanso semanal trabajado", totales.Descanso),
-                Armar(ConceptoSobretasa.FeriadoTrabajado, "Feriado trabajado", totales.Feriado)
+                Armar(ConceptoSobretasa.DescansoSemanalTrabajado, "Descanso semanal trabajado", descansoTotal),
+                Armar(ConceptoSobretasa.FeriadoTrabajado, "Feriado trabajado", feriadoTotal)
             ],
             [
                 new ComponenteRemuneracionDiaria(
@@ -1052,9 +1120,21 @@ internal sealed partial class ServicioCalculoTareo(
 
     // ------------------------------------------------------------------
 
-    private static void Volcar(ResultadoCalculo resultado, TareoDiario tareo, Turno? turno, string usuario)
+    private static void Volcar(
+        ResultadoCalculo resultado,
+        TareoDiario tareo,
+        ProgramacionEfectiva propio,
+        ProgramacionEfectiva anterior,
+        ProgramacionEfectiva siguiente,
+        string usuario)
     {
-        tareo.TurnoId = turno?.Id;
+        tareo.TurnoId = propio.Turno?.Id;
+
+        // Los turnos vecinos que usó el cálculo: lo único que permite saber, tras recalcular el periodo
+        // contiguo, que este día se calculó con otro turno al lado (ver ContextoVecinosCapturado).
+        tareo.ContextoVecinosCapturado = true;
+        tareo.TurnoDiaAnteriorId = anterior.Turno?.Id;
+        tareo.TurnoDiaSiguienteId = siguiente.Turno?.Id;
         tareo.EntradaReal = resultado.EntradaReal;
         tareo.SalidaReal = resultado.SalidaReal;
         tareo.MinutosTrabajados = resultado.MinutosTrabajados;
@@ -1064,6 +1144,7 @@ internal sealed partial class ServicioCalculoTareo(
         tareo.MinutosNocturnos = resultado.MinutosNocturnos;
         tareo.MinutosExtra25Nocturnos = resultado.MinutosExtra25Nocturnos;
         tareo.MinutosExtra35Nocturnos = resultado.MinutosExtra35Nocturnos;
+        tareo.MinutosExtra100Nocturnos = resultado.MinutosExtra100Nocturnos;
         tareo.MinutosTardanza = resultado.MinutosTardanza;
         tareo.MinutosSalidaAnticipada = resultado.MinutosSalidaAnticipada;
         tareo.TipoDiaNoLaborable = resultado.TipoDiaNoLaborable;
@@ -1076,197 +1157,20 @@ internal sealed partial class ServicioCalculoTareo(
         tareo.JustificacionId = resultado.JustificacionId;
         tareo.Observacion = resultado.Observacion;
         tareo.CalculadoEn = DateTime.Now;
+        tareo.ContextoProgramacionJson = ContextoProgramacionTareo.Capturar(propio, anterior, siguiente,
+            tareo.CalculadoEn, usuario).Serializar();
         tareo.ModificadoPor = usuario;
     }
 
-    /// <summary>
-    /// Turno vigente para ese trabajador en esa fecha, según la asignación con vigencia.
-    /// </summary>
-    /// <remarks>
-    /// Nunca se resuelve por "el último turno del trabajador": los obreros rotan, y usar
-    /// el turno actual recalcularía mal todos los meses anteriores.
-    ///
-    /// <para>El <c>OrderByDescending</c> es una <b>red de seguridad</b>, no el mecanismo:
-    /// las asignaciones no deben solaparse y <see cref="ValidadorVigencias"/> lo impide al
-    /// guardar. Pero si alguna vez llegara un solapamiento a la base —una carga a medias,
-    /// un arreglo manual—, gana la asignación que empezó después, que es la última decisión
-    /// tomada. Sin orden explícito el ganador lo decidía el orden de lectura de la tabla, y
-    /// el mismo periodo podía recalcularse distinto sin que nada hubiera cambiado.</para>
-    ///
-    /// <para>Con una <b>cuadrilla</b>, la asignación dice a qué grupo pertenece la persona y
-    /// la programación del grupo vigente en esa fecha dice qué turno le toca. La misma regla
-    /// de vigencia, un nivel más adentro: recalcular un mes antiguo usa el ciclo de entonces.
-    /// Si la cuadrilla no tenía ciclo programado ese día, el día queda sin horario con un
-    /// motivo que lo dice, en vez del genérico «no tenía turno asignado».</para>
-    /// </remarks>
-    private static TurnoResuelto ResolverTurno(
-        List<AsignacionVigente> asignaciones,
-        HorariosPorFecha horarios,
-        Dictionary<long, List<ProgramacionCuadrilla>> programacionesPorCuadrilla,
-        long trabajadorId,
-        DateOnly fecha)
+    private static string? TextoOrigen(ProgramacionEfectiva p) => p.Origen switch
     {
-        var vigente = asignaciones
-            .Where(a => a.TrabajadorId == trabajadorId
-                        && a.FechaInicio <= fecha
-                        && (a.FechaFin is null || a.FechaFin >= fecha))
-            .OrderByDescending(a => a.FechaInicio)
-            .FirstOrDefault();
-
-        if (vigente is null)
-        {
-            return new TurnoResuelto(
-                null, EstadoProgramacionDiaria.SinProgramacion, null, null, null, null);
-        }
-
-        if (vigente.TurnoId is { } turnoFijo)
-        {
-            var turnoResuelto = horarios.En(turnoFijo, fecha);
-            return new TurnoResuelto(
-                turnoResuelto,
-                EstadoProgramacionDiaria.Trabajo,
-                null,
-                null,
-                null,
-                turnoResuelto is null ? horarios.MotivoNoDisponible(turnoFijo, fecha) : null);
-        }
-
-        var programacion = vigente.CuadrillaId is { } cuadrillaId
-            ? programacionesPorCuadrilla.GetValueOrDefault(cuadrillaId)?.FirstOrDefault(p => p.EstaVigenteEn(fecha))
-            : null;
-
-        if (programacion is null)
-        {
-            return new TurnoResuelto(
-                null,
-                EstadoProgramacionDiaria.SinProgramacion,
-                null,
-                null,
-                null,
-                "El trabajador integra una cuadrilla que no tenía ciclo programado ese día " +
-                "(secuencia finita). " +
-                "Programe la cuadrilla para poder calcular.");
-        }
-
-        var resultado = programacion.ResolverEn(fecha);
-        var cuadrilla = programacion.Cuadrilla?.Codigo ?? "?";
-
-        if (resultado.Estado == EstadoProgramacionDiaria.ErrorConfiguracion)
-        {
-            return new TurnoResuelto(
-                null,
-                resultado.Estado,
-                resultado.ProgramacionId,
-                resultado.TramoId,
-                $"Cuadrilla {cuadrilla}.",
-                $"Error de configuración de la rotación: {resultado.Error}");
-        }
-
-        if (resultado.Estado == EstadoProgramacionDiaria.DescansoProgramado)
-        {
-            return new TurnoResuelto(
-                null,
-                resultado.Estado,
-                resultado.ProgramacionId,
-                resultado.TramoId,
-                $"Cuadrilla {cuadrilla}: descanso programado.",
-                null);
-        }
-
-        if (resultado.Estado == EstadoProgramacionDiaria.SinProgramacion
-            || resultado.TurnoId is not { } turnoId)
-        {
-            return new TurnoResuelto(
-                null,
-                EstadoProgramacionDiaria.SinProgramacion,
-                resultado.ProgramacionId,
-                resultado.TramoId,
-                null,
-                "La secuencia finita de la cuadrilla ya terminó o todavía no había empezado.");
-        }
-
-        var turno = horarios.En(turnoId, fecha);
-        return new TurnoResuelto(
-            turno,
-            EstadoProgramacionDiaria.Trabajo,
-            resultado.ProgramacionId,
-            resultado.TramoId,
-            turno is null ? null : $"Cuadrilla {cuadrilla}: turno {turno.Codigo}.",
-            turno is null ? horarios.MotivoNoDisponible(turnoId, fecha) : null);
-    }
-
-    /// <summary>
-    /// El turno con el horario que regía en una fecha. Ver <see cref="VersionTurno"/>.
-    /// </summary>
-    /// <remarks>
-    /// Es el tercer nivel de vigencia que resuelve el recálculo: la <b>asignación</b> dice a
-    /// qué turno o cuadrilla pertenece la persona ese día, la <b>programación</b> de la
-    /// cuadrilla dice cuál de sus turnos le toca, y esto dice con qué <b>horario</b> se
-    /// calcula ese turno en esa fecha.
-    /// </remarks>
-    private sealed class HorariosPorFecha(Dictionary<long, Turno> turnos, List<VersionTurno> versiones)
-    {
-        private readonly Dictionary<long, List<VersionTurno>> porTurno = versiones
-            .GroupBy(v => v.TurnoId)
-            .ToDictionary(g => g.Key, g => g.OrderByDescending(v => v.FechaInicio).ToList());
-
-        /// <summary>Una sola copia por versión, que el periodo entero comparte.</summary>
-        /// <remarks>
-        /// Hidratar por cada par (trabajador, día) crearía decenas de miles de turnos
-        /// idénticos: las versiones son un puñado y la copia solo depende de cuál rige.
-        /// </remarks>
-        private readonly Dictionary<long, Turno> hidratados = [];
-
-        public Turno? En(long turnoId, DateOnly fecha)
-        {
-            if (turnos.GetValueOrDefault(turnoId) is not { } turno)
-            {
-                return null;
-            }
-
-            var version = porTurno.GetValueOrDefault(turnoId)?.FirstOrDefault(v => v.EstaVigenteEn(fecha));
-
-            // Sin versión aplicable no existe una política económica verificable para la
-            // fecha. Usar los valores actuales del catálogo inventaría historia y podría
-            // contaminar liquidaciones. Las marcaciones se conservan; el día queda sin
-            // horario económico hasta completar la configuración.
-            if (version is null)
-            {
-                return null;
-            }
-
-            if (!hidratados.TryGetValue(version.Id, out var conHorario))
-            {
-                conHorario = version.AplicarA(turno);
-                hidratados[version.Id] = conHorario;
-            }
-
-            return conHorario;
-        }
-
-        public string MotivoNoDisponible(long turnoId, DateOnly fecha) =>
-            !turnos.ContainsKey(turnoId)
-                ? "El turno programado no existe."
-                : $"El turno no tiene una versión económica vigente para el {fecha:dd/MM/yyyy}. " +
-                  "Complete la configuración antes de calcular conceptos definitivos.";
-    }
-
-    /// <summary>Asignación de turno con su vigencia, para resolver en memoria.</summary>
-    private sealed record AsignacionVigente(
-        long TrabajadorId,
-        long? TurnoId,
-        long? CuadrillaId,
-        DateOnly FechaInicio,
-        DateOnly? FechaFin);
-
-    /// <summary>El turno de un día, de dónde salió y, si no hay, por qué.</summary>
-    private sealed record TurnoResuelto(
-        Turno? Turno,
-        EstadoProgramacionDiaria Estado,
-        long? ProgramacionId,
-        long? TramoId,
-        string? Origen,
-        string? MotivoSinTurno);
+        OrigenProgramacionEfectiva.Excepcion => "Excepción individual autorizada.",
+        OrigenProgramacionEfectiva.Cuadrilla when p.Estado == EstadoProgramacionDiaria.DescansoProgramado =>
+            $"Cuadrilla {p.CodigoCuadrilla}: descanso programado.",
+        OrigenProgramacionEfectiva.Cuadrilla when p.Turno is not null =>
+            $"Cuadrilla {p.CodigoCuadrilla}: turno {p.Turno.Codigo}.",
+        _ => null
+    };
 
     private sealed record MarcaAtribuida(long Id, DateTime FechaHora);
 
@@ -1396,7 +1300,10 @@ internal sealed partial class ServicioCalculoTareo(
         Turno turno,
         DateOnly fecha,
         DateTime? finJornadaAnterior,
-        HashSet<long> reclamadas)
+        HashSet<long> reclamadas,
+        Turno? turnoSiguiente,
+        bool esDescanso,
+        bool siguienteEsJornadaEfectiva)
     {
         var inicioTurno = fecha.ToDateTime(turno.HoraInicio);
         var finTurno = FinJornadaTeorica(turno, fecha)!.Value;
@@ -1404,12 +1311,51 @@ internal sealed partial class ServicioCalculoTareo(
         var desde = inicioTurno.AddMinutes(-turno.MinutosAnticipacionEntrada);
         var hasta = finTurno.Add(MargenSalida);
 
-        return marcaciones
+        var seleccionadas = marcaciones
             .Where(m => m.FechaHora >= desde
                         && m.FechaHora <= hasta
                         && !reclamadas.Contains(m.Id)
                         && (finJornadaAnterior is null || m.FechaHora > finJornadaAnterior.Value))
             .ToList();
+
+        // Un descanso conserva su turno para poder computar trabajo real (incluido el NOC
+        // domingo->lunes al 100 %). Pero, si no existe ninguna marca en el propio descanso,
+        // no hay evidencia de que esa jornada haya empezado: su margen de salida no puede
+        // apropiarse de la entrada de la jornada efectiva siguiente. Las marcas anteriores
+        // a la apertura siguiente siguen disponibles como salidas nocturnas legítimas.
+        if (esDescanso && siguienteEsJornadaEfectiva && turnoSiguiente is not null
+            && !seleccionadas.Any(m => DateOnly.FromDateTime(m.FechaHora) == fecha))
+        {
+            var aperturaJornadaEfectiva = fecha.AddDays(1).ToDateTime(turnoSiguiente.HoraInicio)
+                .AddMinutes(-turnoSiguiente.MinutosAnticipacionEntrada);
+            seleccionadas = seleccionadas.Where(m => m.FechaHora < aperturaJornadaEfectiva).ToList();
+        }
+
+        if (!turno.CruzaMedianoche || turnoSiguiente is null || turnoSiguiente.CruzaMedianoche || seleccionadas.Count < 3)
+        {
+            return seleccionadas;
+        }
+
+        // Si ambas jornadas tienen una entrada y una salida a partir de su fin teórico, la entrada
+        // diurna no se consume como sobretiempo de la noche. Una salida nocturna sola
+        // mantiene la prioridad anterior, incluso si cae en la ventana de entrada diurna.
+        var fechaSiguiente = fecha.AddDays(1);
+        var inicioSiguiente = fechaSiguiente.ToDateTime(turnoSiguiente.HoraInicio);
+        var aperturaSiguiente = inicioSiguiente.AddMinutes(-turnoSiguiente.MinutosAnticipacionEntrada);
+        var corte = seleccionadas.FindIndex(m => m.FechaHora >= aperturaSiguiente && m.FechaHora <= inicioSiguiente);
+        if (corte < 2 || seleccionadas[0].FechaHora.Date >= inicioSiguiente.Date
+            || seleccionadas[corte - 1].FechaHora < finTurno)
+        {
+            return seleccionadas;
+        }
+
+        var finSiguiente = fechaSiguiente.ToDateTime(turnoSiguiente.HoraFin);
+        var cierreSalida = finSiguiente.Add(MargenSalida);
+        var entradaSiguiente = seleccionadas[corte].FechaHora;
+        return marcaciones.Any(m => m.FechaHora > entradaSiguiente && m.FechaHora >= finSiguiente
+                                    && m.FechaHora <= cierreSalida && !reclamadas.Contains(m.Id))
+            ? seleccionadas.GetRange(0, corte)
+            : seleccionadas;
     }
 
     /// <summary>
@@ -1421,7 +1367,7 @@ internal sealed partial class ServicioCalculoTareo(
         List<MarcaAtribuida> marcas,
         HashSet<long> reclamadas,
         DateOnly fecha,
-        IReadOnlyDictionary<DateOnly, TurnoResuelto> resoluciones)
+        Dictionary<DateOnly, ProgramacionEfectiva> resoluciones)
     {
         var residualesDelDia = marcas
             .Where(m => !reclamadas.Contains(m.Id)

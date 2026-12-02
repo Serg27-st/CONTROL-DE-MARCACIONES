@@ -8,6 +8,7 @@ using ControlMarcacion.Domain.Catalogos;
 using ControlMarcacion.Domain.Comun;
 using ControlMarcacion.Domain.Personal;
 using ControlMarcacion.Infrastructure.Persistencia;
+using ControlMarcacion.Infrastructure.Persistencia.Servicios;
 using Microsoft.EntityFrameworkCore;
 
 #pragma warning disable IDE0011
@@ -163,13 +164,15 @@ internal sealed class ConciliadorProgramacion(
             }
 
             var reevaluados = analisis.Dias.Select(d => d.TrabajadorId).Distinct().ToList();
-            foreach (var trabajadorId in reevaluados)
+            foreach (var dias in analisis.Dias.GroupBy(d => d.Fecha.Year))
             {
-                var dias = analisis.Dias.Where(d => d.TrabajadorId == trabajadorId).ToList();
-                await validador.EvaluarIntervaloAsync(
-                    trabajadorId, dias.Min(d => d.Fecha), dias.Max(d => d.Fecha),
-                    operacion: OperacionPreparacionTareo.ConsultaHistorica, cancelacion: cancelacion)
-                    .ConfigureAwait(false);
+                await validador.EvaluarAutorizadosAsync(new FiltroPreparacionTareo
+                {
+                    TrabajadoresId = dias.Select(d => d.TrabajadorId).Distinct().ToList(),
+                    Desde = dias.Min(d => d.Fecha),
+                    Hasta = dias.Max(d => d.Fecha),
+                    Operacion = OperacionPreparacionTareo.ConsultaHistorica
+                }, cancelacion).ConfigureAwait(false);
             }
 
             return new ResultadoConfirmacionProgramacion(
@@ -185,7 +188,15 @@ internal sealed class ConciliadorProgramacion(
         }
     }
 
-    internal async Task<Analisis> AnalizarAsync(
+    private Task<Analisis> AnalizarAsync(
+        IReadOnlyList<EntradaProgramacion> entradas,
+        string nombreOrigen,
+        IReadOnlyCollection<long>? plantasAutorizadas,
+        CancellationToken cancelacion) =>
+        ResolvedorProgramacionEfectiva.EnLecturaAsync(contexto,
+            () => AnalizarEnInstantaneaAsync(entradas, nombreOrigen, plantasAutorizadas, cancelacion), cancelacion);
+
+    private async Task<Analisis> AnalizarEnInstantaneaAsync(
         IReadOnlyList<EntradaProgramacion> entradas,
         string nombreOrigen,
         IReadOnlyCollection<long>? plantasAutorizadas,
@@ -193,39 +204,44 @@ internal sealed class ConciliadorProgramacion(
     {
         if (entradas.Count == 0) throw new ReglaNegocioException("No hay entradas de programación.");
 
+        var entradasPorFecha = entradas.SelectMany(e => Expandir(e).Select(fecha => (Entrada: e, Fecha: fecha)))
+            .Take(MaximoFechas + 1).ToList();
+        if (entradasPorFecha.Count > MaximoFechas)
+            throw new ReglaNegocioException($"El lote supera el máximo de {MaximoFechas:N0} fechas programadas.");
+
         var tipos = await contexto.TiposDocumento.AsNoTracking().ToListAsync(cancelacion).ConfigureAwait(false);
         var empresas = await contexto.Empresas.AsNoTracking().ToListAsync(cancelacion).ConfigureAwait(false);
         var plantas = await contexto.Plantas.AsNoTracking().ToListAsync(cancelacion).ConfigureAwait(false);
-        var trabajadores = await contexto.Trabajadores.AsNoTracking()
+        var documentos = entradas.Select(e => e.Documento.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var identidades = await contexto.Trabajadores.AsNoTracking()
+            .Select(t => new { t.Id, t.NumeroDocumento }).ToListAsync(cancelacion).ConfigureAwait(false);
+        var ids = identidades.Where(t => documentos.Contains(t.NumeroDocumento.Trim())).Select(t => t.Id).ToList();
+        var trabajadores = (await contexto.Trabajadores.AsNoTracking()
+            .Where(t => ids.Contains(t.Id))
             .Include(t => t.PeriodosLaborales).ThenInclude(p => p.AsignacionesPlanta)
-            .Include(t => t.AsignacionesTurno).ThenInclude(a => a.Turno)
-            .Include(t => t.AsignacionesTurno).ThenInclude(a => a.Cuadrilla)!.ThenInclude(c => c!.Programaciones)
-                .ThenInclude(p => p.Tramos)
-            .ToListAsync(cancelacion).ConfigureAwait(false);
-        var turnos = await contexto.Turnos.AsNoTracking().Include(t => t.PlantasHabilitadas)
-            .Where(t => t.Activo).ToListAsync(cancelacion).ConfigureAwait(false);
+            .ToListAsync(cancelacion).ConfigureAwait(false))
+            .ToLookup(t => t.NumeroDocumento.Trim(), StringComparer.OrdinalIgnoreCase);
+        var primera = entradasPorFecha.Count == 0 ? DateOnly.MinValue : entradasPorFecha.Min(e => e.Fecha);
+        var ultima = entradasPorFecha.Count == 0 ? DateOnly.MinValue : entradasPorFecha.Max(e => e.Fecha);
+        var lote = await new ResolvedorProgramacionEfectiva(contexto)
+            .CargarAsync(ids, FechaVecina(primera, -1), FechaVecina(ultima, 1), cancelacion).ConfigureAwait(false);
+        var turnos = lote.Catalogo.Turnos.Values.Where(t => t.Activo).ToList();
         var periodos = await contexto.Periodos.AsNoTracking().Where(p => p.Activo)
             .ToListAsync(cancelacion).ConfigureAwait(false);
 
         var dias = new List<DiaAnalizado>();
         var vistas = new List<FilaProgramacionPrevisualizada>();
-        foreach (var entrada in entradas)
+        var huellas = new List<(int Fila, DateOnly Fecha, string Material)>();
+        foreach (var (entrada, fecha) in entradasPorFecha)
         {
-            var fechas = Expandir(entrada).ToList();
-            if (dias.Count + fechas.Count > MaximoFechas)
-                throw new ReglaNegocioException($"El lote supera el máximo de {MaximoFechas:N0} fechas programadas.");
-
             var tipoDoc = tipos.Where(t => Coincide(t.Codigo, entrada.TipoDocumento) || Coincide(t.Nombre, entrada.TipoDocumento)).ToList();
             var candidatos = tipoDoc.Count == 1
-                ? trabajadores.Where(t => t.TipoDocumentoId == tipoDoc[0].Id
-                    && string.Equals(t.NumeroDocumento.Trim(), entrada.Documento.Trim(), StringComparison.OrdinalIgnoreCase)).ToList()
+                ? trabajadores[entrada.Documento.Trim()].Where(t => t.TipoDocumentoId == tipoDoc[0].Id).ToList()
                 : [];
-            foreach (var fecha in fechas)
-            {
-                var vista = ResolverDia(entrada, fecha, candidatos, empresas, plantas, turnos, periodos, plantasAutorizadas);
-                vistas.Add(vista.Vista);
-                if (vista.Dia is not null) dias.Add(vista.Dia);
-            }
+            var vista = ResolverDia(entrada, fecha, candidatos, empresas, plantas, turnos, periodos, plantasAutorizadas, lote);
+            vistas.Add(vista.Vista);
+            if (vista.Dia is not null) dias.Add(vista.Dia);
+            if (vista.MaterialHuella is { } firma) huellas.Add((entrada.Fila, fecha, firma));
         }
 
         foreach (var duplicados in dias.GroupBy(d => (d.TrabajadorId, d.Fecha)).Where(g => g.Count() > 1))
@@ -248,9 +264,7 @@ internal sealed class ConciliadorProgramacion(
 
         var material = string.Join('\n', vistas.OrderBy(v => v.Fila).ThenBy(v => v.Fecha)
             .Select(v => $"{v.Fila}|{v.TrabajadorId}|{v.Fecha:yyyyMMdd}|{v.TipoDia}|{v.CodigoTurno}|{v.Estado}|{v.Motivo}"))
-            + "\n" + string.Join('|', turnos.OrderBy(t => t.Id).Select(t => $"T{t.Id}:{t.ModificadoEn:o}:{t.Activo}"))
-            + "\n" + string.Join('|', trabajadores.SelectMany(t => t.AsignacionesTurno).OrderBy(a => a.Id)
-                .Select(a => $"A{a.Id}:{a.FechaInicio:yyyyMMdd}:{a.FechaFin:yyyyMMdd}:{a.TurnoId}:{a.CuadrillaId}:{a.ModificadoEn:o}"))
+            + "\n" + string.Join('|', huellas.OrderBy(h => h.Fila).ThenBy(h => h.Fecha).Select(h => h.Material))
             + "\n" + string.Join('|', periodos.OrderBy(p => p.Id).Select(p => $"P{p.Id}:{p.Estado}:{p.Version}"));
         var huella = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(material)));
         var resultado = new ResultadoPrevisualizacionProgramacion(
@@ -264,7 +278,7 @@ internal sealed class ConciliadorProgramacion(
         EntradaProgramacion entrada, DateOnly fecha, List<Trabajador> candidatos,
         List<ControlMarcacion.Domain.Organizacion.Empresa> empresas,
         List<ControlMarcacion.Domain.Organizacion.Planta> plantas,
-        List<Turno> turnos, List<Periodo> periodos, IReadOnlyCollection<long>? alcance)
+        List<Turno> turnos, List<Periodo> periodos, IReadOnlyCollection<long>? alcance, LoteProgramacionEfectiva lote)
     {
         FilaProgramacionPrevisualizada Error(EstadoFilaProgramacion estado, string motivo) =>
             new(entrada.Fila, null, entrada.Documento, "No identificado", entrada.Empresa, entrada.Unidad,
@@ -293,27 +307,61 @@ internal sealed class ConciliadorProgramacion(
         if (cerrado is not null) return new(null, Error(EstadoFilaProgramacion.Conflicto,
             $"El periodo {cerrado.Codigo} está cerrado."));
 
+        var efectiva = lote.Resolver(trabajador.Id, fecha, planta.Id);
+        var contextoJornada = ContextoProgramacionTareo.Capturar(efectiva, ResolverVecino(-1), ResolverVecino(1));
         Turno? turno = null;
+        VersionTurno? versionSolicitada = null;
         if (entrada.Tipo == TipoDiaProgramacion.Trabajo)
         {
             turno = turnos.SingleOrDefault(t => string.Equals(t.Codigo, entrada.CodigoTurno, StringComparison.OrdinalIgnoreCase));
-            if (turno is not null && !DefinicionCompatible(turno, entrada))
-                return new(null, Error(EstadoFilaProgramacion.Conflicto,
-                    "El código existe con horas o reglas diferentes; no se sobrescribirá."));
-            if (turno is null && !entrada.DefinicionCompleta)
+            if (turno is not null)
+            {
+                var versiones = lote.Catalogo.VersionesVigentes(turno.Id, fecha);
+                if (versiones.Count != 1)
+                    return new(null, Error(EstadoFilaProgramacion.Conflicto,
+                        "El turno del catálogo no tiene una versión histórica única para esa fecha."));
+                versionSolicitada = versiones[0];
+                // Las plantillas legadas declaran la ficha del catálogo. El cálculo y la
+                // huella siempre usan la versión histórica, incluso con esa ficha de entrada.
+                if (!DefinicionCompatible(lote.Catalogo.Hidratar(versionSolicitada), entrada)
+                    && !DefinicionCompatible(turno, entrada))
+                    return new(null, Error(EstadoFilaProgramacion.Conflicto,
+                        "El código existe con horas o reglas históricas diferentes; no se sobrescribirá."));
+                if (turno.PlantasHabilitadas.Count > 0 && turno.PlantasHabilitadas.All(tp => tp.PlantaId != planta.Id))
+                    return new(null, Error(EstadoFilaProgramacion.Conflicto, "El turno no está habilitado en la unidad."));
+            }
+            else if (!entrada.DefinicionCompleta)
                 return new(null, Error(EstadoFilaProgramacion.Incompleto,
                     "El turno nuevo requiere nombre, hora de entrada, hora de salida y refrigerio."));
-            if (turno is not null && turno.PlantasHabilitadas.Count > 0
-                && turno.PlantasHabilitadas.All(tp => tp.PlantaId != planta.Id))
-                return new(null, Error(EstadoFilaProgramacion.Conflicto, "El turno no está habilitado en la unidad."));
         }
 
-        var existentes = trabajador.AsignacionesTurno.Where(a => a.EstaVigenteEn(fecha)).ToList();
-        if (existentes.Count > 1) return new(null, Error(EstadoFilaProgramacion.Conflicto,
-            "Existen asignaciones de turno solapadas en la fecha."));
-        var coincide = existentes.Count == 1 && CoincideProgramacion(existentes[0], fecha, entrada, turno?.Id);
-        if (existentes.Count == 1 && !coincide) return new(null, Error(EstadoFilaProgramacion.Conflicto,
-            "Ya existe una programación diferente; no se sobrescribirá silenciosamente."));
+        if (efectiva.Estado == EstadoProgramacionDiaria.ErrorConfiguracion)
+            return new(null, Error(EstadoFilaProgramacion.Conflicto, efectiva.Diagnostico ?? "La programación es ambigua."));
+
+        var coincide = entrada.Tipo == TipoDiaProgramacion.Descanso
+            ? efectiva.EsDescanso
+            : efectiva.Estado == EstadoProgramacionDiaria.Trabajo && efectiva.TurnoId == turno?.Id;
+        if ((efectiva.AsignacionBase is not null || efectiva.ExcepcionId is not null) && !coincide)
+            return new(null, Error(EstadoFilaProgramacion.Conflicto,
+                "Ya existe una programación diferente; no se sobrescribirá silenciosamente."));
+
+        var huella = ContextoProgramacionTareo.Huella(new
+        {
+            Efectiva = contextoJornada.Propio.Firma,
+            // La jornada que se propone también puede cruzar medianoche aunque todavía no
+            // exista programación base. Los bordes se incluyen aun en ese caso.
+            Anterior = new { contextoJornada.Anterior.Ventana, contextoJornada.Anterior.ExcepcionId, contextoJornada.Anterior.VersionId },
+            Siguiente = new { contextoJornada.Siguiente.Ventana, contextoJornada.Siguiente.ExcepcionId, contextoJornada.Siguiente.VersionId },
+            efectiva.ExcepcionId, efectiva.VersionTurnoId, efectiva.AsignacionBase,
+            efectiva.PeriodoLaboralId, efectiva.PlantaId, efectiva.Vigencia,
+            Solicitada = versionSolicitada is null ? null : ParametrosJornadaTareo.De(lote.Catalogo.Hidratar(versionSolicitada)),
+            VersionSolicitada = versionSolicitada?.Id,
+            Catalogo = turno?.ModificadoEn,
+            HorarioPropuesto = turno is null && entrada.Tipo == TipoDiaProgramacion.Trabajo
+                ? new { entrada.HoraInicio, entrada.HoraFin, entrada.MinutosRefrigerio, entrada.Nocturno } : null,
+            FechaInicioVersionSolicitada = versionSolicitada?.FechaInicio,
+            FechaFinVersionSolicitada = versionSolicitada?.FechaFin
+        });
 
         var estado = coincide ? EstadoFilaProgramacion.Existente
             : entrada.Tipo == TipoDiaProgramacion.Descanso ? EstadoFilaProgramacion.Descanso
@@ -326,20 +374,24 @@ internal sealed class ConciliadorProgramacion(
             entrada.Fila, trabajador.Id, entrada.Documento, nombre, empresa.RazonSocial, planta.Nombre, fecha,
             entrada.Tipo.ToString().ToUpperInvariant(), entrada.CodigoTurno, entrada.NombreTurno,
             entrada.Nocturno, estado, coincide ? "Sin cambios (idempotente)" : "Crear programación finita");
-        return new(dia, vista);
+        return new(dia, vista, huella);
+
+        ProgramacionEfectiva ResolverVecino(int desplazamiento)
+        {
+            var vecina = FechaVecina(fecha, desplazamiento);
+            if (vecina != fecha)
+            {
+                var programacion = lote.Resolver(trabajador.Id, vecina);
+                if (alcance is null || alcance.Contains(programacion.PlantaId))
+                    return programacion;
+            }
+            return new ProgramacionEfectiva(trabajador.Id, vecina, 0);
+        }
     }
 
-    private static bool CoincideProgramacion(AsignacionTurno asignacion, DateOnly fecha, EntradaProgramacion entrada, long? turnoId)
-    {
-        if (asignacion.TurnoId is { } fijo)
-            return entrada.Tipo == TipoDiaProgramacion.Trabajo && turnoId == fijo;
-        var vigentes = asignacion.Cuadrilla?.Programaciones.Where(p => p.EstaVigenteEn(fecha)).ToList() ?? [];
-        if (vigentes.Count != 1) return false;
-        var resultado = vigentes[0].ResolverEn(fecha);
-        return entrada.Tipo == TipoDiaProgramacion.Descanso
-            ? resultado.Estado == EstadoProgramacionDiaria.DescansoProgramado
-            : resultado.Estado == EstadoProgramacionDiaria.Trabajo && resultado.TurnoId == turnoId;
-    }
+    private static DateOnly FechaVecina(DateOnly fecha, int desplazamiento) =>
+        DateOnly.FromDayNumber(Math.Clamp(fecha.DayNumber + desplazamiento,
+            DateOnly.MinValue.DayNumber, DateOnly.MaxValue.DayNumber));
 
     private static bool DefinicionCompatible(Turno turno, EntradaProgramacion entrada)
     {
@@ -352,7 +404,8 @@ internal sealed class ConciliadorProgramacion(
     internal static IEnumerable<DateOnly> Expandir(EntradaProgramacion e)
     {
         if (e.FechaEspecifica is { } unica) { yield return unica; yield break; }
-        for (var fecha = e.FechaInicio!.Value; fecha <= e.FechaFin!.Value; fecha = fecha.AddDays(1)) yield return fecha;
+        for (var dia = e.FechaInicio!.Value.DayNumber; dia <= e.FechaFin!.Value.DayNumber; dia++)
+            yield return DateOnly.FromDayNumber(dia);
     }
 
     internal static IEnumerable<List<DiaAnalizado>> BloquesContiguos(List<DiaAnalizado> dias)
@@ -387,7 +440,7 @@ internal sealed class ConciliadorProgramacion(
             .Normalize(NormalizationForm.FormC).Replace('_', ' ');
     }
 
-    internal sealed record ResolucionDia(DiaAnalizado? Dia, FilaProgramacionPrevisualizada Vista);
+    private sealed record ResolucionDia(DiaAnalizado? Dia, FilaProgramacionPrevisualizada Vista, string? MaterialHuella = null);
     internal sealed record Analisis(ResultadoPrevisualizacionProgramacion Resultado, List<DiaAnalizado> Dias,
         DateOnly Desde, DateOnly Hasta);
     internal sealed class DiaAnalizado(int fila, long trabajadorId, long plantaId, DateOnly fecha, TipoDiaProgramacion tipo,

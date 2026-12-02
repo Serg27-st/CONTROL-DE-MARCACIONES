@@ -118,6 +118,42 @@ internal sealed class ServicioMarcadores(MarcacionDbContext contexto) : IServici
         return marcador.Id;
     }
 
+    public async Task<AsegurarMarcadorResultado> AsegurarRegistradoAsync(
+        long equipoId,
+        string codigo,
+        string descripcion,
+        string usuario,
+        CancellationToken cancelacion = default)
+    {
+        var codigoNormalizado = codigo.Trim();
+
+        var existente = await contexto.Marcadores
+            .AsNoTracking()
+            .FirstOrDefaultAsync(m => m.EquipoId == equipoId && m.Codigo == codigoNormalizado, cancelacion)
+            .ConfigureAwait(false);
+
+        if (existente is not null)
+        {
+            // Ya está en el catálogo: se conserva tal cual, sin tocar su descripción ni
+            // su estado activo/inactivo.
+            return new AsegurarMarcadorResultado(existente.Id, Registrado: false);
+        }
+
+        var id = await GuardarAsync(
+                new GuardarMarcadorRequest
+                {
+                    Codigo = codigoNormalizado,
+                    EquipoId = equipoId,
+                    Descripcion = descripcion,
+                    Activo = true
+                },
+                usuario,
+                cancelacion)
+            .ConfigureAwait(false);
+
+        return new AsegurarMarcadorResultado(id, Registrado: true);
+    }
+
     public async Task CambiarEstadoAsync(
         long id,
         bool activo,

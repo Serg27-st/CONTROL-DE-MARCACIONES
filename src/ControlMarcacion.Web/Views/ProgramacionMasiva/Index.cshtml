@@ -1,63 +1,101 @@
 @model ControlMarcacion.Web.Models.ProgramacionMasivaAlcanceVm
 @{
     ViewData["Title"] = "Programación masiva de turnos";
+
+    static string Horario(ProgramacionMasivaTurnoResumenVm turno) =>
+        $"{turno.HoraInicio:HH:mm}–{turno.HoraFin:HH:mm}" + (turno.CruzaMedianoche ? " · día siguiente" : "");
+
+    static string Refrigerio(ProgramacionMasivaTurnoResumenVm turno) =>
+        turno.MinutosRefrigerio == 0
+            ? "Sin descuento"
+            : turno.HoraInicioRefrigerio is { } inicio && turno.HoraFinRefrigerio is { } fin
+                ? $"{turno.MinutosRefrigerio} min · {inicio:HH:mm}–{fin:HH:mm}"
+                : $"{turno.MinutosRefrigerio} min";
+
+    static string Tolerancia(ProgramacionMasivaTurnoResumenVm turno) =>
+        $"{turno.MinutosTolerancia} min · hasta {turno.LimiteTolerancia:HH:mm}";
 }
 
-<div class="titulo-pagina">
-    <div>
-        <h1>Programación masiva de turnos</h1>
-        <p class="texto-suave">
-            Asignar un turno fijo a varios trabajadores de una unidad a la vez.
-        </p>
+<div class="pmass-flujo">
+    <div class="titulo-pagina">
+        <div>
+            <h1>Programación masiva de turnos</h1>
+            <p class="texto-suave">Asigne un turno fijo a varios trabajadores siguiendo tres pasos.</p>
+        </div>
     </div>
+
+    <ol class="pmass-pasos" aria-label="Progreso de la programación masiva">
+        <li class="pmass-paso pmass-paso-activo" aria-current="step"><span class="pmass-paso-numero">1</span><strong>Alcance</strong></li>
+        <li class="pmass-paso"><span class="pmass-paso-numero">2</span><strong>Selección de trabajadores</strong></li>
+        <li class="pmass-paso"><span class="pmass-paso-numero">3</span><strong>Revisión y confirmación</strong></li>
+    </ol>
+
+    @if (TempData["Error"] is string error)
+    {
+        <div class="aviso aviso-error" role="alert">@error</div>
+    }
+    @if (TempData["Mensaje"] is string mensaje)
+    {
+        <div class="aviso aviso-exito" role="status">@mensaje</div>
+    }
+
+    <section class="tarjeta pmass-panel" aria-labelledby="titulo-alcance">
+        <h2 id="titulo-alcance">Defina el alcance</h2>
+        <p class="texto-suave">Seleccione la unidad, el turno destino y cuándo empezará a regir.</p>
+
+        <form method="post" asp-action="IniciarSeleccion" class="formulario-vertical">
+            <div class="rejilla-formulario">
+                <div class="campo">
+                    <label for="PlantaId">Unidad</label>
+                    <select id="PlantaId" name="PlantaId" class="select-buscable" required>
+                        <option value="">— Seleccione —</option>
+                        @foreach (var p in Model.Plantas)
+                        {
+                            <option value="@p.Id">@p.Nombre</option>
+                        }
+                    </select>
+                </div>
+
+                <div class="campo">
+                    <label for="TurnoId">Turno destino</label>
+                    <select id="TurnoId" name="TurnoId" class="select-buscable" required data-pmass-turno>
+                        <option value="">— Seleccione —</option>
+                        @foreach (var turno in Model.TurnosDetalle)
+                        {
+                            <option value="@turno.Id"
+                                    data-horario="@Horario(turno)"
+                                    data-refrigerio="@Refrigerio(turno)"
+                                    data-tolerancia="@Tolerancia(turno)">
+                                @turno.Codigo — @turno.Nombre
+                            </option>
+                        }
+                    </select>
+                </div>
+
+                <div class="campo">
+                    <label for="FechaEfectiva">Fecha efectiva</label>
+                    <input type="date" id="FechaEfectiva" name="FechaEfectiva"
+                           value="@Model.FechaEfectiva.ToString("yyyy-MM-dd")"
+                           aria-describedby="ayuda-fecha-efectiva" required />
+                    <small id="ayuda-fecha-efectiva" class="pmass-ayuda">
+                        Es el inicio de vigencia. La asignación continuará hasta que otra programación la reemplace.
+                    </small>
+                </div>
+            </div>
+
+            <div class="pmass-turno-resumen" data-pmass-turno-resumen hidden aria-live="polite">
+                <div class="pmass-turno-dato"><span>Horario</span><strong data-horario></strong></div>
+                <div class="pmass-turno-dato"><span>Refrigerio</span><strong data-refrigerio></strong></div>
+                <div class="pmass-turno-dato"><span>Tolerancia de ingreso</span><strong data-tolerancia></strong></div>
+            </div>
+
+            <div class="acciones-formulario pmass-acciones-formulario">
+                <button type="submit" class="boton boton-primario">Continuar a selección</button>
+            </div>
+        </form>
+    </section>
 </div>
 
-@if (TempData["Error"] is string error)
-{
-    <div class="alerta alerta-error">@error</div>
+@section Scripts {
+    <script src="~/js/programacion-masiva.js" asp-append-version="true"></script>
 }
-@if (TempData["Mensaje"] is string mensaje)
-{
-    <div class="alerta alerta-exito">@mensaje</div>
-}
-
-<div class="tarjeta">
-    <h2>Paso 1: Alcance</h2>
-    <form method="post" asp-action="Seleccion" class="formulario-vertical">
-        <div class="rejilla-formulario">
-            <div class="campo">
-                <label for="PlantaId">Unidad</label>
-                <select id="PlantaId" name="PlantaId" class="select-buscable" required>
-                    <option value="">— Seleccione —</option>
-                    @foreach (var p in Model.Plantas)
-                    {
-                        <option value="@p.Id">@p.Nombre</option>
-                    }
-                </select>
-            </div>
-
-            <div class="campo">
-                <label for="TurnoId">Turno destino</label>
-                <select id="TurnoId" name="TurnoId" class="select-buscable" required>
-                    <option value="">— Seleccione —</option>
-                    @foreach (var t in Model.Turnos)
-                    {
-                        <option value="@t.Id">@t.Nombre</option>
-                    }
-                </select>
-            </div>
-
-            <div class="campo">
-                <label for="FechaEfectiva">Fecha efectiva</label>
-                <input type="date" id="FechaEfectiva" name="FechaEfectiva"
-                       value="@Model.FechaEfectiva.ToString("yyyy-MM-dd")" required />
-            </div>
-        </div>
-
-        <input type="hidden" name="pagina" value="1" />
-
-        <div class="acciones-formulario">
-            <button type="submit" class="boton boton-primario">Seleccionar trabajadores</button>
-        </div>
-    </form>
-</div>

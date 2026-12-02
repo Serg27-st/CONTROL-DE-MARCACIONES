@@ -187,5 +187,12 @@ internal sealed class ServicioTiposAusencia(MarcacionDbContext contexto) : IServ
                 "Debe elegir cómo se comporta este tipo de ausencia en el cálculo. " +
                 "Es el campo que decide cómo lo trata el motor (pago, subsidio, parcial, etc.).");
         }
+
+        if (comportamiento == ComportamientoAusencia.MovilidadEmpresarial && !solicitud.EsPorHoras)
+        {
+            throw new ReglaNegocioException(
+                "La movilidad empresarial se registra por horas: la ventana autorizada es lo que " +
+                "decide cuántos minutos se acreditan. Marque «Se registra por horas».");
+        }
     }
 }

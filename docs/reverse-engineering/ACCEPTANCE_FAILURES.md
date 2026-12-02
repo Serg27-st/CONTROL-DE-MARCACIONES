@@ -51,7 +51,7 @@ No quedan contratos rojos. La fila conserva la trazabilidad del último gap cerr
 | NOC-WE-01..06 · cruces nocturnos de fin de semana | Pasan: viernes→sábado conserva jornada regular y umbral posterior a 05:22; sábado→domingo reparte 120 HE25 + 180 HE35 antes de las 00:00 y HE100 desde el primer minuto dominical. |
 | LIQ-01..04 / LIQ-HE-NOC-01 · liquidación sin doble base | Pasan desde R-P1-01: nocturnidad aporta solo su prima; descanso/HE100 aporta base y recargo una sola vez; el cruce sábado→domingo se liquida sin duplicar sus 442 minutos nocturnos. |
 | FER-001/002/007 · economía de feriados | Pasan desde P0-FER-002/007: derecho ordinario separado, completo/parcial con base + 100 %, 1 de mayo con cuatro/dos componentes y minutos físicos únicos. |
-| FER-NAC-05/06 · cruce nocturno de feriado | Pasan: el turno iniciado antes del feriado conserva el día de inicio; el iniciado en feriado mantiene esa clasificación hasta D+1. |
+| FER-NAC-05/06 · cruce nocturno de feriado | Criterio modificado en F6-R3.2: la jornada sigue imputada a su fecha de inicio, pero lo trabajado dentro del feriado es HE100 y lo demás sigue el turno; las pruebas se actualizaron al nuevo criterio. |
 | VIG-01..05 · marca, justificación, borrado, versión y feriado | Pasan desde R-P1-04; los borrados relevantes se detectan con la auditoría existente. |
 | VIG-06 · parámetro | No aplica: ningún `ParametroLegal` participa en `ServicioCalculoTareo`. |
 | VIG-07/08/09 · rotación, recálculo parcial y control irrelevante | Pasan desde R-P1-04; VIG-07 cubre ahora el cambio a descanso programado. |

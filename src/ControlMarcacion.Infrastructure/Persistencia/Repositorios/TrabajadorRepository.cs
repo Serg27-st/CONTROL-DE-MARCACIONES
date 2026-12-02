@@ -70,8 +70,25 @@ internal sealed class TrabajadorRepository(MarcacionDbContext contexto) : ITraba
         // para validar solapamientos; EF detecta por separado los hijos realmente cambiados.
         contexto.Entry(trabajador).State = EntityState.Modified;
 
+    public Task<bool> HayExcepcionTurnoAutorizadaAsync(
+        long trabajadorId, DateOnly desde, DateOnly? hasta, long? turnoCompatible,
+        CancellationToken cancelacion = default) =>
+        Servicios.ProteccionExcepcionesTurno.Autorizadas(contexto)
+            .AnyAsync(e => e.TrabajadorId == trabajadorId && e.FechaFin >= desde
+                && (hasta == null || e.FechaInicio <= hasta)
+                && (turnoCompatible == null || e.TurnoId != turnoCompatible), cancelacion);
+
+    public Task ProtegerContinuidadExcepcionesAsync(long trabajadorId, DateOnly desde, DateOnly? hasta,
+        long? turnoId, long? cuadrillaId, IReadOnlyCollection<long>? plantasVisibles,
+        CancellationToken cancelacion = default) =>
+        Servicios.ProteccionExcepcionesTurno.AfirmarBordesAsync(
+            contexto, [new(trabajadorId, desde, hasta)], turnoId, cuadrillaId, plantasVisibles, cancelacion);
+
     public Task<int> GuardarCambiosAsync(CancellationToken cancelacion = default) =>
         contexto.SaveChangesAsync(cancelacion);
+
+    public Task<T> EjecutarCambioLaboralAsync<T>(Func<Task<T>> operacion, CancellationToken cancelacion = default) =>
+        contexto.EjecutarEscrituraSqliteAsync(operacion, "modificaba la asignación laboral", cancelacion);
 
     public async Task<int> GuardarReingresoAsync(CancellationToken cancelacion = default)
     {

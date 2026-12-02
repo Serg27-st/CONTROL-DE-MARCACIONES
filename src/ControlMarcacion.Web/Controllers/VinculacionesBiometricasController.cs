@@ -100,27 +100,12 @@ public sealed class VinculacionesBiometricasController(
                 ExpiraEn = propuesta.ExpiraEn,
                 Equipo = $"{equipo.Codigo} — {equipo.Nombre}",
                 Planta = equipo.Planta,
+                PlantaId = equipo.PlantaId,
                 Formato = lectura.FormatoDetectado,
                 HuellaSha256 = lectura.HuellaContenidoSha256,
                 TamanoBytes = lectura.TamanoBytes,
                 TotalUsuarios = lectura.Usuarios.Count,
-                Filas = propuesta.Decisiones.Select(d => new FilaVinculacionBiometricaVm(
-                    d.DecisionId,
-                    d.IndiceRegistro,
-                    d.Pin,
-                    d.DocumentoCandidato ?? "—",
-                    d.TrabajadorId is { } id ? nombres.GetValueOrDefault(id, "Trabajador identificado") : "—",
-                    d.BaseConfirmacionIdentidad.ToString(),
-                    d.NaturalezaVigencia.ToString(),
-                    d.FechaInicio,
-                    d.FechaFin,
-                    d.Resultado,
-                    d.Motivo,
-                    d.Diagnosticos,
-                    d.Resultado == "Pendiente",
-                    d.Direccion.ToString(),
-                    d.MarcacionesProvisionalesCoincidentes,
-                    d.Operacion.ToString())).ToArray()
+                Filas = propuesta.Decisiones.Select(d => MapearFila(d, nombres)).ToArray()
             });
         }
         catch (ReglaNegocioException excepcion)
@@ -134,6 +119,67 @@ public sealed class VinculacionesBiometricasController(
             ModelState.AddModelError(nameof(modelo.Archivo), "No se pudo leer el respaldo user.u. Descárguelo nuevamente del equipo.");
             modelo.Equipos = equipos;
             return View("Index", modelo);
+        }
+        catch (RecursoNoEncontradoException)
+        {
+            return NotFound();
+        }
+    }
+
+    [HttpGet]
+    public async Task<IActionResult> BuscarTrabajadores(
+        string? texto,
+        long plantaId,
+        DateOnly fecha,
+        CancellationToken cancelacion)
+    {
+        if (plantaId <= 0 || fecha == default)
+        {
+            return BadRequest();
+        }
+
+        var resultado = await trabajadores.BuscarRapidoAsync(
+                texto, plantaId, fecha, cancelacion)
+            .ConfigureAwait(false);
+        return Json(resultado);
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> AsignarManual(
+        AsignarTrabajadorManualBiometricoVm modelo,
+        CancellationToken cancelacion)
+    {
+        ArgumentNullException.ThrowIfNull(modelo);
+        try
+        {
+            var propuesta = await confirmacion.AsignarTrabajadorManualAsync(
+                    new AsignarTrabajadorManualBiometricoRequest(
+                        modelo.ConciliacionId,
+                        modelo.Version,
+                        modelo.DecisionId,
+                        modelo.TrabajadorId),
+                    cancelacion)
+                .ConfigureAwait(false);
+            var decision = propuesta.Decisiones.Single(d => d.DecisionId == modelo.DecisionId);
+            var nombres = await ResolverNombresAsync(propuesta, cancelacion).ConfigureAwait(false);
+            var fila = MapearFila(decision, nombres);
+            return Json(new
+            {
+                propuesta.Version,
+                fila.DecisionId,
+                fila.Trabajador,
+                fila.Documento,
+                fila.BaseConfirmacion,
+                fila.Resultado,
+                fila.Motivo,
+                fila.Diagnosticos,
+                fila.EsConfirmable
+            });
+        }
+        catch (ReglaNegocioException excepcion)
+        {
+            return BadRequest(new { mensaje = excepcion.Message });
         }
         catch (RecursoNoEncontradoException)
         {
@@ -218,4 +264,27 @@ public sealed class VinculacionesBiometricasController(
         }
         return resultado;
     }
+
+    private static FilaVinculacionBiometricaVm MapearFila(
+        PropuestaDecisionBiometricaDto decision,
+        IReadOnlyDictionary<long, string> nombres) =>
+        new(
+            decision.DecisionId,
+            decision.IndiceRegistro,
+            decision.Pin,
+            decision.DocumentoCandidato ?? "—",
+            decision.TrabajadorId is { } id
+                ? nombres.GetValueOrDefault(id, "Trabajador identificado")
+                : "—",
+            decision.BaseConfirmacionIdentidad.ToString(),
+            decision.NaturalezaVigencia.ToString(),
+            decision.FechaInicio,
+            decision.FechaFin,
+            decision.Resultado,
+            decision.Motivo,
+            decision.Diagnosticos,
+            decision.Resultado == "Pendiente",
+            decision.Direccion.ToString(),
+            decision.MarcacionesProvisionalesCoincidentes,
+            decision.Operacion.ToString());
 }

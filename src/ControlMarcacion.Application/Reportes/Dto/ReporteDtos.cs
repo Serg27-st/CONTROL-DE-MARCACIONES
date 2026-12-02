@@ -1,3 +1,4 @@
+using ControlMarcacion.Application.Asistencia;
 using ControlMarcacion.Application.Comun;
 using ControlMarcacion.Domain.Asistencia;
 using ControlMarcacion.Domain.Reportes;
@@ -63,13 +64,9 @@ public sealed record FiltroReporte
 /// Fila del resumen mensual: un trabajador, con sus totales del periodo.
 /// </summary>
 /// <remarks>
-/// Es el insumo para planilla, no la boleta: entrega minutos y conteos de días. Las dos
-/// excepciones son <see cref="MontoBonoNocturno"/> — el sistema no calcula la remuneración
-/// completa del trabajador, pero ese concepto puntual (D.S. 007-2002-TR, art. 8) sí lo
-/// resuelve porque depende pura y exclusivamente de datos que el sistema ya tiene:
-/// franja nocturna trabajada, RMV, sobretasa y sueldo básico, todos con vigencia por fecha —
-/// y <see cref="MontoMovilidad"/>, días asistidos por la tarifa vigente, mismo criterio que
-/// usa el tareo final.
+/// Es el insumo para planilla, no la boleta: entrega exclusivamente minutos y conteos de
+/// días. La valorización de nocturnidad, movilidad y cualquier otro importe corresponde a
+/// Planillas y no forma parte de este contrato.
 ///
 /// <see cref="Centro"/>/<see cref="CentroCosto"/> vienen del catálogo real de SAP asignado
 /// en Personal (<c>Trabajador.CentroCostoId</c>); si el trabajador todavía no tiene uno
@@ -103,15 +100,20 @@ public sealed record ResumenTareoDto(
     int MinutosExtra25,
     int MinutosExtra35,
     int MinutosNocturnos,
-    int MinutosTardanzaAcumulados,
-    decimal MontoBonoNocturno,
-    decimal MontoMovilidad)
+    int MinutosTardanzaAcumulados)
 {
+    public int MinutosExtra100 { get; init; }
+
     public decimal HorasOrdinarias => Math.Round(MinutosOrdinarios / 60m, 2);
 
     public decimal HorasExtra25 => Math.Round(MinutosExtra25 / 60m, 2);
 
     public decimal HorasExtra35 => Math.Round(MinutosExtra35 / 60m, 2);
+
+    public decimal HorasExtra100 => Math.Round(MinutosExtra100 / 60m, 2);
+
+    public decimal HorasTrabajadas => Math.Round(
+        (MinutosOrdinarios + MinutosExtra25 + MinutosExtra35 + MinutosExtra100) / 60m, 2);
 
     public decimal HorasNocturnas => Math.Round(MinutosNocturnos / 60m, 2);
 
@@ -142,12 +144,12 @@ public sealed record TotalesResumenTareo(
     int MinutosExtra25,
     int MinutosExtra35,
     int MinutosNocturnos,
-    int MinutosTardanzaAcumulados,
-    decimal MontoBonoNocturno,
-    decimal MontoMovilidad)
+    int MinutosTardanzaAcumulados)
 {
+    public int MinutosExtra100 { get; init; }
+
     public static TotalesResumenTareo Vacio { get; } =
-        new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0m, 0m);
+        new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     /// <summary>
     /// Suma las filas ya calculadas del alcance completo.
@@ -173,9 +175,10 @@ public sealed record TotalesResumenTareo(
             filas.Sum(f => f.MinutosExtra25),
             filas.Sum(f => f.MinutosExtra35),
             filas.Sum(f => f.MinutosNocturnos),
-            filas.Sum(f => f.MinutosTardanzaAcumulados),
-            filas.Sum(f => f.MontoBonoNocturno),
-            filas.Sum(f => f.MontoMovilidad));
+            filas.Sum(f => f.MinutosTardanzaAcumulados))
+        {
+            MinutosExtra100 = filas.Sum(f => f.MinutosExtra100)
+        };
     }
 
     public decimal HorasOrdinarias => Math.Round(MinutosOrdinarios / 60m, 2);
@@ -183,6 +186,11 @@ public sealed record TotalesResumenTareo(
     public decimal HorasExtra25 => Math.Round(MinutosExtra25 / 60m, 2);
 
     public decimal HorasExtra35 => Math.Round(MinutosExtra35 / 60m, 2);
+
+    public decimal HorasExtra100 => Math.Round(MinutosExtra100 / 60m, 2);
+
+    public decimal HorasTrabajadas => Math.Round(
+        (MinutosOrdinarios + MinutosExtra25 + MinutosExtra35 + MinutosExtra100) / 60m, 2);
 
     public decimal HorasNocturnas => Math.Round(MinutosNocturnos / 60m, 2);
 
@@ -277,18 +285,36 @@ public sealed record EstadoCalculoTareo(
     // reflejan un cambio posterior.
     DateTime? CalculadoMasReciente,
     DateTime? UltimoCambioRelevante,
-    string? MotivoUltimoCambio)
+    string? MotivoUltimoCambio,
+    TareosAfectados? Afectados = null)
 {
     /// <summary>No hay ni una fila de tareo en el alcance: nunca se calculó.</summary>
     public bool SinCalcular => CalculadoMasReciente is null;
 
     /// <summary>Entró un dato después del cálculo más antiguo que aún integra el alcance.</summary>
     public bool Desactualizado =>
-        CalculadoMasReciente is { } calculado
-        && UltimoCambioRelevante is { } cambio
-        && cambio > calculado;
+        (CalculadoMasReciente is { } calculado
+         && UltimoCambioRelevante is { } cambio
+         && cambio > calculado)
+        || RequiereRecalculo;
 
-    public bool EstaAlDia => !SinCalcular && !Desactualizado;
+    /// <summary>
+    /// Hay días ya calculados cuyo turno de hoy es otro (programación individual, masiva o de
+    /// cuadrilla): precisos por trabajador y fecha, ver <see cref="TareosAfectados"/>.
+    /// </summary>
+    public bool RequiereRecalculo => !SinCalcular && Afectados is { Hay: true };
+
+    public bool VigenciaIndeterminada => !SinCalcular && Afectados is { VigenciaIndeterminada: true };
+
+    public VigenciaCalculoTareo Vigencia => this switch
+    {
+        { SinCalcular: true } => VigenciaCalculoTareo.SinCalcular,
+        { Desactualizado: true } => VigenciaCalculoTareo.Desactualizada,
+        { VigenciaIndeterminada: true } => VigenciaCalculoTareo.Indeterminada,
+        _ => VigenciaCalculoTareo.Vigente
+    };
+
+    public bool EstaAlDia => Vigencia == VigenciaCalculoTareo.Vigente;
 
     /// <summary>Aviso listo para pantalla y para el encabezado del Excel, o <c>null</c>.</summary>
     public string? Advertencia => this switch
@@ -296,13 +322,26 @@ public sealed record EstadoCalculoTareo(
         { SinCalcular: true } =>
             "No hay tareo calculado para este alcance: el reporte sale vacío hasta que se "
             + "calcule el periodo desde Tareo.",
+        { RequiereRecalculo: true } =>
+            $"⚠️ Requiere recálculo: {Afectados!.Resumen}. "
+            + "Recalcule el periodo antes de entregar este reporte.",
         { Desactualizado: true } =>
             $"⚠️ Tareo desactualizado: el alcance conserva cálculos del {CalculadoMasReciente:dd/MM/yyyy HH:mm} y "
             + $"después hubo {MotivoUltimoCambio} ({UltimoCambioRelevante:dd/MM/yyyy HH:mm}). "
             + "Recalcule el periodo antes de entregar este reporte.",
+        { VigenciaIndeterminada: true } =>
+            "La vigencia del tareo es indeterminada: hay jornadas con programación ambigua o sin contexto de cálculo acreditado.",
         _ => null
     };
 
     /// <summary>El estado cuando el alcance no tiene ni una fila de tareo.</summary>
     public static EstadoCalculoTareo NuncaCalculado { get; } = new(null, null, null);
+}
+
+public enum VigenciaCalculoTareo
+{
+    SinCalcular,
+    Vigente,
+    Desactualizada,
+    Indeterminada
 }

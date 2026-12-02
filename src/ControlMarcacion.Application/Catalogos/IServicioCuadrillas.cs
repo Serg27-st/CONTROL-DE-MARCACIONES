@@ -44,13 +44,43 @@ public interface IServicioCuadrillas
         CancellationToken cancelacion = default);
 
     /// <summary>
-    /// Programa un ciclo nuevo desde una fecha. La programación vigente se cierra el día
-    /// previo; si empezaba ese mismo día o después, queda reemplazada entera y se da de baja.
+    /// Programa una secuencia permanente o temporal sin reemplazar vigencias futuras independientes.
+    /// La fase vigente se conserva por defecto cuando la estructura coincide.
     /// </summary>
     Task ProgramarAsync(
         ProgramarCuadrillaRequest solicitud,
         string usuario,
         CancellationToken cancelacion = default);
+
+    Task<ResultadoSustitucionTemporalDto> SustituirTemporalAsync(
+        ProgramarCuadrillaRequest solicitud,
+        bool autorizarSustitucion,
+        string usuario,
+        CancellationToken cancelacion = default);
+
+    Task<ResultadoTrasladoTemporalCuadrilla> TrasladarTemporalmenteAsync(
+        TrasladarTemporalmenteCuadrillaRequest solicitud,
+        string usuario,
+        CancellationToken cancelacion = default);
+
+    Task<RevisionCuadrillaDto> RevisarRotacionAsync(ProgramarCuadrillaRequest solicitud, bool sustituir,
+        GuardarCuadrillaRequest? datos, IReadOnlyList<long> integrantes, CancellationToken cancelacion = default);
+
+    Task<RevisionCuadrillaDto> RevisarTrasladoAsync(TrasladarTemporalmenteCuadrillaRequest solicitud,
+        CancellationToken cancelacion = default);
+
+    Task<RevisionCuadrillaDto> RevisarIntegrantesAsync(long id, DateOnly desde, IReadOnlyList<long> integrantes,
+        CancellationToken cancelacion = default);
+
+    Task<RevisionCuadrillaDto> RevisarDesplazamientoAsync(CorrerRotacionRequest solicitud,
+        CancellationToken cancelacion = default);
+
+    Task<IReadOnlyList<JornadaCuadrillaDto>> CalendarioAsync(long id, DateOnly fecha, CancellationToken cancelacion = default);
+
+    Task<IReadOnlyList<EventoCuadrillaDto>> MovimientosAsync(long id, CancellationToken cancelacion = default);
+
+    /// <summary>Agrupa la confirmación y las escrituras del flujo guiado.</summary>
+    Task<T> ConfirmarFlujoAsync<T>(Func<Task<T>> confirmar, CancellationToken cancelacion = default);
 
     /// <summary>
     /// Desde una fecha, el mismo ciclo corrido unos días: la cuadrilla rotó antes o después

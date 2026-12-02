@@ -26,7 +26,8 @@ public enum BaseConfirmacionIdentidadBiometrica
 {
     Ninguna,
     ReglaOperativaUserU,
-    EvidenciaDocumental
+    EvidenciaDocumental,
+    SeleccionManual
 }
 
 public enum DireccionConciliacionBiometrica

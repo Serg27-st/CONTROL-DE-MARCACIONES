@@ -47,6 +47,16 @@ public sealed class AjustesRefrigerioController(
     {
         ArgumentNullException.ThrowIfNull(datos);
 
+        if (!ModelState.IsValid)
+        {
+            TempData["Error"] = ModelState.Values
+                .SelectMany(estado => estado.Errors)
+                .Select(error => error.ErrorMessage)
+                .FirstOrDefault(mensaje => !string.IsNullOrWhiteSpace(mensaje))
+                ?? "Revise los datos del ajuste de refrigerio.";
+            return RedirectToAction("Index", "Asistencia", new { periodoId });
+        }
+
         var usuario = User.Identity?.Name ?? "sistema";
 
         try

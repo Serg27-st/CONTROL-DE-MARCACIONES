@@ -1,0 +1,74 @@
+@model ConfirmarJustificacionGrupalVm
+@{
+    ViewData["Title"] = "Confirmar justificación grupal";
+}
+
+<div class="titulo-pagina">
+    <h1>Confirmar justificación grupal</h1>
+    <a class="boton boton-secundario" asp-action="JustificarGrupal">Volver a editar</a>
+</div>
+
+<div class="tarjeta">
+    @if (!ViewData.ModelState.IsValid)
+    {
+        <div class="aviso aviso-error" role="alert">
+            <strong>No se pudo registrar. Revise lo siguiente:</strong>
+            <ul>
+                @foreach (var error in ViewData.ModelState.Values.SelectMany(v => v.Errors))
+                {
+                    <li>@error.ErrorMessage</li>
+                }
+            </ul>
+        </div>
+    }
+
+    <p class="subtitulo">
+        Se va a registrar y aprobar, <strong>en una sola operación</strong>, la misma
+        justificación por horas para los <strong>@Model.TrabajadorIds.Count</strong>
+        trabajadores siguientes. Las marcaciones originales del reloj
+        <strong>no se modifican</strong>: esto solo reconoce como ingreso la hora
+        autorizada y perdona la tardanza de ese tramo. Si alguno no puede justificarse
+        ese día, <strong>no se justificará a nadie del grupo.</strong>
+    </p>
+
+    <p><strong>Fecha:</strong> @Model.Fecha.ToString("dd/MM/yyyy")</p>
+    <p><strong>Motivo:</strong> @Model.TipoAusenciaNombre</p>
+    <p>
+        <strong>Horario autorizado:</strong>
+        @Model.HoraInicio.ToString("HH:mm") – @Model.HoraFin.ToString("HH:mm")
+    </p>
+    <p><strong>Observación:</strong> @Model.Motivo</p>
+
+    <h2>Trabajadores afectados (@Model.TrabajadoresNombres.Count)</h2>
+    <ul>
+        @foreach (var nombre in Model.TrabajadoresNombres)
+        {
+            <li>@nombre</li>
+        }
+    </ul>
+
+    <form method="post" asp-action="ConfirmarJustificacionGrupal">
+        @Html.AntiForgeryToken()
+        <input type="hidden" asp-for="Fecha" />
+        <input type="hidden" asp-for="TipoAusenciaId" />
+        <input type="hidden" asp-for="HoraInicio" />
+        <input type="hidden" asp-for="HoraFin" />
+        <input type="hidden" asp-for="Motivo" />
+        @foreach (var id in Model.TrabajadorIds)
+        {
+            <input type="hidden" name="TrabajadorIds" value="@id" />
+        }
+
+        <div class="acciones">
+            <button type="submit" class="boton boton-primario"
+                    data-confirmar="@($"¿Confirmar la justificación de {Model.TrabajadoresNombres.Count} trabajador(es) por movilidad empresarial el {Model.Fecha:dd/MM/yyyy}?")">
+                Confirmar y justificar
+            </button>
+            <a class="boton boton-secundario" asp-action="JustificarGrupal">Cancelar</a>
+        </div>
+    </form>
+</div>
+
+@section Scripts {
+    <script src="~/js/confirmar-accion.js" asp-append-version="true"></script>
+}

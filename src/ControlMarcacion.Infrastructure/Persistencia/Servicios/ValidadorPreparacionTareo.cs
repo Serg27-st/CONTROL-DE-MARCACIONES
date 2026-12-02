@@ -48,9 +48,14 @@ internal sealed class ValidadorPreparacionTareo(
             ?? throw new RecursoNoEncontradoException("Trabajador", trabajadorId);
     }
 
-    public async Task<IReadOnlyList<PreparacionTrabajadorTareo>> EvaluarAutorizadosAsync(
+    public Task<IReadOnlyList<PreparacionTrabajadorTareo>> EvaluarAutorizadosAsync(
         FiltroPreparacionTareo filtro,
-        CancellationToken cancelacion = default)
+        CancellationToken cancelacion = default) =>
+        ResolvedorProgramacionEfectiva.EnLecturaAsync(contexto,
+            () => EvaluarEnInstantaneaAsync(filtro, cancelacion), cancelacion);
+
+    private async Task<IReadOnlyList<PreparacionTrabajadorTareo>> EvaluarEnInstantaneaAsync(
+        FiltroPreparacionTareo filtro, CancellationToken cancelacion)
     {
         ArgumentNullException.ThrowIfNull(filtro);
         ValidarRango(filtro.Desde, filtro.Hasta);
@@ -68,7 +73,6 @@ internal sealed class ValidadorPreparacionTareo(
                     .ThenInclude(a => a.Planta)
             .Include(t => t.AsignacionesMarcador)
                 .ThenInclude(a => a.Equipo)
-            .Include(t => t.AsignacionesTurno)
             .AsSplitQuery()
             .AsQueryable();
 
@@ -100,40 +104,8 @@ internal sealed class ValidadorPreparacionTareo(
             return [];
         }
 
-        var cuadrillas = trabajadores
-            .SelectMany(t => t.AsignacionesTurno)
-            .Where(a => a.CuadrillaId is not null)
-            .Select(a => a.CuadrillaId!.Value)
-            .Distinct()
-            .ToList();
-
-        var programaciones = cuadrillas.Count == 0
-            ? []
-            : await contexto.ProgramacionesCuadrilla
-                .AsNoTracking()
-                .Include(p => p.Tramos)
-                .Include(p => p.Cuadrilla)
-                .Where(p => cuadrillas.Contains(p.CuadrillaId)
-                            && p.FechaInicio <= filtro.Hasta
-                            && (p.FechaFin == null || p.FechaFin >= filtro.Desde))
-                .ToListAsync(cancelacion)
-                .ConfigureAwait(false);
-
-        var porCuadrilla = programaciones
-            .GroupBy(p => p.CuadrillaId)
-            .ToDictionary(g => g.Key, g => g.ToList());
-
-        var turnos = await contexto.Turnos
-            .AsNoTracking()
-            .ToDictionaryAsync(t => t.Id, cancelacion)
-            .ConfigureAwait(false);
-        var versionesTurno = await contexto.VersionesTurno
-            .AsNoTracking()
-            .Where(v => v.Activo
-                        && v.FechaInicio <= filtro.Hasta
-                        && (v.FechaFin == null || v.FechaFin >= filtro.Desde))
-            .GroupBy(v => v.TurnoId)
-            .ToDictionaryAsync(g => g.Key, g => g.ToList(), cancelacion)
+        var programacion = await new ResolvedorProgramacionEfectiva(contexto)
+            .CargarAsync(trabajadores.Select(t => t.Id).ToList(), filtro.Desde, filtro.Hasta, cancelacion)
             .ConfigureAwait(false);
         var empresas = await contexto.Empresas
             .AsNoTracking()
@@ -158,7 +130,7 @@ internal sealed class ValidadorPreparacionTareo(
         var resultados = trabajadores
             .Select(t => Evaluar(
                 t, filtro, plantasVisibles, empresas, identidadesMarcador,
-                turnos, versionesTurno, porCuadrilla, periodos))
+                programacion, periodos))
             .Where(r => r.Dias.Count > 0)
             .Where(r => filtro.PlantaId is null || r.Dias.Any(d => d.PlantaId == filtro.PlantaId))
             .Where(r => filtro.Estado is null || r.Estado == filtro.Estado)
@@ -173,9 +145,7 @@ internal sealed class ValidadorPreparacionTareo(
         IReadOnlyCollection<long>? plantasVisibles,
         HashSet<long> empresas,
         HashSet<(long EquipoId, string Codigo)> marcadoresCatalogados,
-        IReadOnlyDictionary<long, Turno> turnos,
-        IReadOnlyDictionary<long, List<VersionTurno>> versionesTurno,
-        IReadOnlyDictionary<long, List<ProgramacionCuadrilla>> programaciones,
+        LoteProgramacionEfectiva programacion,
         IReadOnlyList<Periodo> periodos)
     {
         var dias = new List<PreparacionDiaTareo>();
@@ -200,7 +170,7 @@ internal sealed class ValidadorPreparacionTareo(
 
             dias.Add(EvaluarDia(
                 trabajador, fecha, filtro, plantasVisibles, vinculos, empresas,
-                marcadoresCatalogados, turnos, versionesTurno, programaciones, periodos));
+                marcadoresCatalogados, programacion, periodos));
         }
 
         var incidencias = dias
@@ -238,9 +208,7 @@ internal sealed class ValidadorPreparacionTareo(
         List<PeriodoLaboral> vinculos,
         HashSet<long> empresas,
         HashSet<(long EquipoId, string Codigo)> marcadoresCatalogados,
-        IReadOnlyDictionary<long, Turno> turnos,
-        IReadOnlyDictionary<long, List<VersionTurno>> versionesTurno,
-        IReadOnlyDictionary<long, List<ProgramacionCuadrilla>> programaciones,
+        LoteProgramacionEfectiva programacion,
         IReadOnlyList<Periodo> periodos)
     {
         var requisitos = new List<RequisitoPreparacionTareo>();
@@ -377,29 +345,24 @@ internal sealed class ValidadorPreparacionTareo(
                 }
             }
 
-            var asignacionesTurno = trabajador.AsignacionesTurno.Where(a => a.EstaVigenteEn(fecha)).ToList();
-            if (asignacionesTurno.Count == 0)
+            if (plantaId is { } unidadProgramacion)
             {
-                Pendiente("CATREADY-06", "Turno", "No existe una programación de turno vigente.",
-                    "Asigne un turno fijo o una cuadrilla desde la fecha correcta.");
-                Pendiente("CATREADY-07", "Descanso", "No puede determinarse la política de descanso.",
-                    "Complete la programación de turno o rotación.");
-            }
-            else if (asignacionesTurno.Count > 1)
-            {
-                Conflicto("CATREADY-09-TURNO", "Turno",
-                    "Hay asignaciones de turno o cuadrilla solapadas.",
-                    "Sanee las vigencias de turno.",
-                    string.Join(",", asignacionesTurno.Select(a => a.Id)));
-                NoAplica("CATREADY-07", "Descanso", "La política de descanso es ambigua.");
+                EvaluarProgramacion(programacion.Resolver(trabajador.Id, fecha, unidadProgramacion));
             }
             else
             {
-                ResolverTurno(asignacionesTurno[0]);
+                NoAplica("CATREADY-06", "Turno", "No se evalúa hasta resolver la unidad histórica.");
+                NoAplica("CATREADY-07", "Descanso", "No se evalúa hasta resolver la unidad histórica.");
             }
         }
 
-        EvaluarPoliticaEconomica();
+        if (turnoId is null || esDescanso)
+        {
+            NoAplica("CATREADY-11", "Política económica", esDescanso
+                ? "El descanso programado no requiere jornada ordinaria."
+                : "No puede evaluarse hasta resolver el turno del día.");
+        }
+
         EvaluarPeriodo();
 
         if (plantasVisibles is null)
@@ -435,141 +398,64 @@ internal sealed class ValidadorPreparacionTareo(
             fecha, estado, empresaId, plantaId, planta, equipoId, idMarcador,
             turnoId, esDescanso, requisitos, incidencias);
 
-        void ResolverTurno(AsignacionTurno asignacion)
+        void EvaluarProgramacion(ProgramacionEfectiva efectiva)
         {
-            var tieneTurno = asignacion.TurnoId is not null;
-            var tieneCuadrilla = asignacion.CuadrillaId is not null;
-            if (tieneTurno == tieneCuadrilla)
+            turnoId = efectiva.TurnoId;
+            esDescanso = efectiva.EsDescanso;
+            if (efectiva.Estado == EstadoProgramacionDiaria.DescansoProgramado)
             {
-                Conflicto("CATREADY-09-TURNO-ORIGEN", "Turno",
-                    "La asignación debe indicar exactamente un turno o una cuadrilla.",
-                    "Corrija el origen de la programación.", Referencia(asignacion.Id));
-                NoAplica("CATREADY-07", "Descanso", "La programación es inválida.");
+                Cumplido("CATREADY-06", "Turno", "La rotación resuelve el día sin turno por descanso.");
+                Cumplido("CATREADY-07", "Descanso", "Descanso programado explícito.");
                 return;
             }
 
-            if (asignacion.TurnoId is { } fijo)
+            if (efectiva.Turno is { } turno && efectiva.VersionTurnoId is { } versionId)
             {
-                if (!turnos.TryGetValue(fijo, out var turno))
-                {
-                    Pendiente("CATREADY-06", "Turno", "El turno fijo asignado no existe.",
-                        "Corrija la asignación de turno.", Referencia(fijo));
-                    Pendiente("CATREADY-07", "Descanso", "No puede determinarse el calendario del turno.",
-                        "Registre o corrija el turno.");
-                    return;
-                }
-
-                turnoId = turno.Id;
-                esDescanso = !turno.DiasAplicables.HasFlag(ADiaSemana(fecha.DayOfWeek));
                 Cumplido("CATREADY-06", "Turno", $"Turno {turno.Codigo}.");
                 Cumplido("CATREADY-07", "Descanso", esDescanso
-                    ? "El calendario del turno identifica el día como descanso semanal."
-                    : "El calendario del turno identifica el día como laborable.");
+                    ? "El calendario histórico del turno identifica el día como descanso."
+                    : "La programación identifica el día como laborable.");
+                if (!esDescanso)
+                {
+                    var version = programacion.Catalogo.VersionesVigentes(turno.Id, fecha).Single(v => v.Id == versionId);
+                    Cumplido("CATREADY-11", "Política económica",
+                        $"Versión vigente desde {version.FechaInicio:dd/MM/yyyy}; " +
+                        $"{turno.MinutosJornadaOrdinaria} min ordinarios y " +
+                        $"{turno.MinutosRefrigerio} min de refrigerio descontable.");
+                }
                 return;
             }
 
-            var vigentes = programaciones.GetValueOrDefault(asignacion.CuadrillaId!.Value, [])
-                .Where(p => p.EstaVigenteEn(fecha))
-                .ToList();
-            if (vigentes.Count == 0)
+            var diagnostico = efectiva.Diagnostico ?? "No existe una programación de turno vigente.";
+            if (efectiva.Estado == EstadoProgramacionDiaria.ErrorConfiguracion)
             {
-                Pendiente("CATREADY-06", "Turno", "La cuadrilla no tiene programación vigente.",
-                    "Programe la secuencia de la cuadrilla.", Referencia(asignacion.CuadrillaId));
-                Pendiente("CATREADY-07", "Descanso", "No puede determinarse trabajo o descanso.",
-                    "Programe la secuencia de la cuadrilla.");
+                var aplicables = turnoId is { } id ? programacion.Catalogo.VersionesVigentes(id, fecha) : [];
+                if (turnoId is not null && aplicables.Count == 0)
+                {
+                    Pendiente("CATREADY-11", "Política económica",
+                        "El turno no tiene una versión económica vigente para la fecha.",
+                        "Registre o regularice la vigencia del turno antes de calcular.", Referencia(turnoId));
+                    Pendiente("CATREADY-06", "Turno", diagnostico, "Regularice la versión del turno.");
+                }
+                else if (aplicables.Count > 1)
+                {
+                    Conflicto("CATREADY-09-POLITICA-ECONOMICA", "Política económica", diagnostico,
+                        "Sanee las vigencias del turno antes de calcular.", string.Join(",", aplicables.Select(v => v.Id)));
+                }
+                else
+                {
+                    Conflicto(efectiva.Origen == OrigenProgramacionEfectiva.Cuadrilla
+                            ? "CATREADY-09-ROTACION" : "CATREADY-09-TURNO", "Turno", diagnostico,
+                        "Corrija la programación vigente.",
+                        Referencia(efectiva.ProgramacionCuadrillaId ?? efectiva.AsignacionBase?.Id));
+                }
+                NoAplica("CATREADY-07", "Descanso", "La programación no permite determinar el descanso.");
                 return;
             }
 
-            if (vigentes.Count > 1)
-            {
-                Conflicto("CATREADY-09-ROTACION", "Turno",
-                    "La cuadrilla tiene programaciones solapadas.",
-                    "Sanee las vigencias de la programación.",
-                    string.Join(",", vigentes.Select(p => p.Id)));
-                NoAplica("CATREADY-07", "Descanso", "La programación es ambigua.");
-                return;
-            }
-
-            var programacion = vigentes[0];
-            if (plantaId is { } unidad && programacion.Cuadrilla?.PlantaId != unidad)
-            {
-                Conflicto("CATREADY-09-CUADRILLA-UNIDAD", "Turno",
-                    "La cuadrilla pertenece a una unidad distinta.",
-                    "Asigne una cuadrilla de la unidad histórica.", Referencia(asignacion.CuadrillaId));
-                NoAplica("CATREADY-07", "Descanso", "La cuadrilla no corresponde a la unidad.");
-                return;
-            }
-
-            var resuelto = programacion.ResolverEn(fecha);
-            switch (resuelto.Estado)
-            {
-                case EstadoProgramacionDiaria.Trabajo when resuelto.TurnoId is { } rotativo
-                                                           && turnos.ContainsKey(rotativo):
-                    turnoId = rotativo;
-                    Cumplido("CATREADY-06", "Turno", $"Turno {turnos[rotativo].Codigo} por rotación.");
-                    Cumplido("CATREADY-07", "Descanso", "La rotación identifica el día como trabajo.");
-                    break;
-                case EstadoProgramacionDiaria.DescansoProgramado:
-                    esDescanso = true;
-                    Cumplido("CATREADY-06", "Turno", "La rotación resuelve el día sin turno por descanso.");
-                    Cumplido("CATREADY-07", "Descanso", "Descanso programado explícito.");
-                    break;
-                case EstadoProgramacionDiaria.ErrorConfiguracion:
-                    Conflicto("CATREADY-09-ROTACION", "Turno",
-                        resuelto.Error ?? "La rotación es inválida.",
-                        "Corrija la secuencia de la cuadrilla.", Referencia(programacion.Id));
-                    NoAplica("CATREADY-07", "Descanso", "La rotación es inválida.");
-                    break;
-                default:
-                    Pendiente("CATREADY-06", "Turno", "La secuencia no cubre la fecha.",
-                        "Extienda o reprograme la secuencia de la cuadrilla.", Referencia(programacion.Id));
-                    Pendiente("CATREADY-07", "Descanso", "No puede determinarse trabajo o descanso.",
-                        "Complete la secuencia de la cuadrilla.");
-                    break;
-            }
-        }
-
-        void EvaluarPoliticaEconomica()
-        {
-            if (esDescanso)
-            {
-                NoAplica("CATREADY-11", "Política económica",
-                    "El descanso programado no requiere jornada ordinaria.");
-                return;
-            }
-
-            if (turnoId is not { } id)
-            {
-                NoAplica("CATREADY-11", "Política económica",
-                    "No puede evaluarse hasta resolver el turno del día.");
-                return;
-            }
-
-            var aplicables = versionesTurno.GetValueOrDefault(id, [])
-                .Where(v => v.EstaVigenteEn(fecha))
-                .ToList();
-            if (aplicables.Count == 0)
-            {
-                Pendiente("CATREADY-11", "Política económica",
-                    "El turno no tiene una versión económica vigente para la fecha.",
-                    "Registre o regularice la vigencia del turno antes de calcular.",
-                    Referencia(id));
-            }
-            else if (aplicables.Count > 1)
-            {
-                Conflicto("CATREADY-09-POLITICA-ECONOMICA", "Política económica",
-                    "El turno tiene versiones económicas solapadas para la fecha.",
-                    "Sanee las vigencias del turno antes de calcular.",
-                    string.Join(",", aplicables.Select(v => v.Id)));
-            }
-            else
-            {
-                var version = aplicables[0];
-                Cumplido("CATREADY-11", "Política económica",
-                    $"Versión vigente desde {version.FechaInicio:dd/MM/yyyy}; " +
-                    $"{version.MinutosJornadaOrdinaria} min ordinarios y " +
-                    $"{version.MinutosRefrigerio} min de refrigerio descontable.");
-            }
+            Pendiente("CATREADY-06", "Turno", diagnostico, "Complete la programación de turno o rotación.");
+            Pendiente("CATREADY-07", "Descanso", "No puede determinarse la política de descanso.",
+                "Complete la programación de turno o rotación.");
         }
 
         void EvaluarPeriodo()
@@ -654,16 +540,4 @@ internal sealed class ValidadorPreparacionTareo(
 
     private static string? Referencia(long? id) =>
         id?.ToString(CultureInfo.InvariantCulture);
-
-    private static DiasSemana ADiaSemana(DayOfWeek dia) => dia switch
-    {
-        DayOfWeek.Monday => DiasSemana.Lunes,
-        DayOfWeek.Tuesday => DiasSemana.Martes,
-        DayOfWeek.Wednesday => DiasSemana.Miercoles,
-        DayOfWeek.Thursday => DiasSemana.Jueves,
-        DayOfWeek.Friday => DiasSemana.Viernes,
-        DayOfWeek.Saturday => DiasSemana.Sabado,
-        DayOfWeek.Sunday => DiasSemana.Domingo,
-        _ => DiasSemana.Ninguno
-    };
 }

@@ -139,7 +139,7 @@ public sealed class PmvIntegracionPlantaExcelTests : IDisposable
         string[] esperados = [
             "Fecha", "ID marcador", "DNI trabajador",
             "Apellido paterno", "Apellido materno", "Nombres",
-            "Hora ingreso", "Hora salida",
+            "Marcación 1", "Marcación 2",
             "Turno", "Unidad", "Área", "Centro de costo",
             "Observación", "ID"
         ];

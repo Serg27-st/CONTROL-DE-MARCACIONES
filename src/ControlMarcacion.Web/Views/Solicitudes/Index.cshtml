@@ -26,6 +26,10 @@
     <h1>Solicitudes de ausencia</h1>
     <div class="acciones">
         <a class="boton boton-secundario" asp-action="CambiosTurno">Cambios de turno</a>
+        @if (User.IsInRole(RolesSistema.Coordinador) || User.IsInRole(RolesSistema.Administrador))
+        {
+            <a class="boton boton-secundario" asp-action="JustificarGrupal">Justificar varios por movilidad</a>
+        }
         <a class="boton boton-primario" asp-action="Crear">Nueva solicitud</a>
     </div>
 </div>

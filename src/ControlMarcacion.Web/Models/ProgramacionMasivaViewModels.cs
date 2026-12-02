@@ -10,15 +10,19 @@ public sealed class ProgramacionMasivaAlcanceVm
     public DateOnly FechaEfectiva { get; set; } = DateOnly.FromDateTime(DateTime.Today.AddDays(1));
     public IReadOnlyList<OpcionDto> Plantas { get; set; } = [];
     public IReadOnlyList<OpcionDto> Turnos { get; set; } = [];
+    public IReadOnlyList<ProgramacionMasivaTurnoResumenVm> TurnosDetalle { get; set; } = [];
 }
 
 public sealed class ProgramacionMasivaSeleccionVm
 {
+    /// <summary>Identificador de la operación; viaja en cada formulario.</summary>
+    public string Operacion { get; set; } = "";
     public long PlantaId { get; set; }
     public long TurnoId { get; set; }
     public DateOnly FechaEfectiva { get; set; }
     public string PlantaNombre { get; set; } = "";
     public string TurnoNombre { get; set; } = "";
+    public ProgramacionMasivaTurnoResumenVm? Turno { get; set; }
 
     public IReadOnlyList<TrabajadorSeleccionDto> Trabajadores { get; set; } = [];
     public HashSet<long> Seleccionados { get; set; } = [];
@@ -37,12 +41,14 @@ public sealed record TrabajadorSeleccionDto(
 
 public sealed class ProgramacionMasivaPrevisualizarVm
 {
+    public string Operacion { get; set; } = "";
     public PrevisualizacionMasiva? Previsualizacion { get; set; }
     public long PlantaId { get; set; }
     public long TurnoId { get; set; }
     public DateOnly FechaEfectiva { get; set; }
     public string PlantaNombre { get; set; } = "";
     public string TurnoNombre { get; set; } = "";
+    public ProgramacionMasivaTurnoResumenVm? Turno { get; set; }
     public int TotalSeleccionados { get; set; }
 }
 
@@ -52,4 +58,18 @@ public sealed class ProgramacionMasivaResultadoVm
     public string PlantaNombre { get; set; } = "";
     public string TurnoNombre { get; set; } = "";
     public DateOnly FechaEfectiva { get; set; }
+    public ProgramacionMasivaTurnoResumenVm? Turno { get; set; }
 }
+
+public sealed record ProgramacionMasivaTurnoResumenVm(
+    long Id,
+    string Codigo,
+    string Nombre,
+    TimeOnly HoraInicio,
+    TimeOnly HoraFin,
+    bool CruzaMedianoche,
+    int MinutosRefrigerio,
+    int MinutosTolerancia,
+    TimeOnly LimiteTolerancia,
+    TimeOnly? HoraInicioRefrigerio,
+    TimeOnly? HoraFinRefrigerio);

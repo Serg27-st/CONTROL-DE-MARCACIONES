@@ -215,6 +215,13 @@ public class Trabajador : EntidadBase
                 $"ingreso ({vinculo.FechaIngreso:dd/MM/yyyy}).");
         }
 
+        if (AsignacionesTurno.Any(a => a.FechaInicio > fechaCese))
+        {
+            throw new ReglaNegocioException(
+                "Hay asignaciones de turno posteriores al cese. Regularice esas vigencias antes de registrar la baja.");
+        }
+
+        ValidadorVigencias.GarantizarLineaDeTiempoSana(AsignacionesTurno, "turno");
         FechaCese = fechaCese;
         MotivoCese = motivo;
         ObservacionCese = string.IsNullOrWhiteSpace(observacion) ? null : observacion.Trim();
@@ -412,7 +419,9 @@ public class Trabajador : EntidadBase
             asignacion.ModificadoPor = usuario;
         }
 
-        foreach (var asignacion in AsignacionesTurno.Where(a => a.FechaFin is null))
+        foreach (var asignacion in AsignacionesTurno.Where(a =>
+                     a.FechaInicio <= fechaCese && (a.FechaFin is null
+                         || (a.CuadrillaId.HasValue && a.FechaFin > fechaCese))))
         {
             asignacion.FechaFin = fechaCese;
             asignacion.ModificadoPor = usuario;

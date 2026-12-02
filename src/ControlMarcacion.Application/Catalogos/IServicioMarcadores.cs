@@ -25,6 +25,24 @@ public interface IServicioMarcadores
         string usuario,
         CancellationToken cancelacion = default);
 
+    /// <summary>
+    /// Registra el código en el catálogo si falta para ese equipo, o lo conserva sin
+    /// tocarlo si ya existe.
+    /// </summary>
+    /// <remarks>
+    /// Punto único para el patrón "registrado desde X" que hoy comparten la ficha de
+    /// Personal, la carga masiva y la vinculación biométrica: cada origen aporta solo su
+    /// propia <paramref name="descripcion"/>. Nunca modifica un <c>Marcador</c> existente
+    /// (ni su descripción ni su estado activo/inactivo) ni participa de la vigencia de
+    /// ninguna <c>AsignacionMarcador</c> — solo decide si el código existe en el catálogo.
+    /// </remarks>
+    Task<AsegurarMarcadorResultado> AsegurarRegistradoAsync(
+        long equipoId,
+        string codigo,
+        string descripcion,
+        string usuario,
+        CancellationToken cancelacion = default);
+
     Task CambiarEstadoAsync(
         long id,
         bool activo,

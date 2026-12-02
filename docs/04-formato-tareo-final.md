@@ -159,7 +159,7 @@ Mismas columnas que `Descanso Medico` sin `RAZÓN SOCIAL` ni `EMPRESA`. En la mu
 | TARDANZA | `MinutosTardanza / 60` | ✅ |
 | HRS NORMALES | `MinutosOrdinarios` | ✅ |
 | 0.25 / 0.35 diurnas | `MinutosExtra25` / `MinutosExtra35` | ✅ |
-| 100 % diurna | días con `TipoDiaNoLaborable ≠ Ninguno` | ✅ derivable |
+| 100 % diurna | remanente `trabajados − ordinarios − 25 − 35` de cada día (`ProyeccionAl100`): un feriado o domingo completo es todo 100 %; una jornada que cruza medianoche con un feriado aporta solo lo trabajado dentro de él (F6-R3.2) | ✅ derivable |
 | B.NOCT. (HORAS) | `MinutosNocturnos` | ✅ |
 | 0.25 / 0.35 / 1 nocturnas | `MinutosExtra25Nocturnos` / `MinutosExtra35Nocturnos` / derivado | ✅ el motor ya separa la nocturnidad por tramo |
 | SUSPENSION | — | ❌ no existe el concepto: la celda sale **vacía**, no en cero |
@@ -225,3 +225,141 @@ de GCA, no con el `ToString()` del enum.
 
 **CECO real** — catálogo `Centro`/`CentroCosto` sembrado desde el archivo que entregó GCA,
 asignable por trabajador en Personal.
+
+## Excel histórico de una versión final (F5-B4)
+
+`IServicioExportacionTareoHistorico.ExportarVersionAsync(versionId, usuario)` reproduce el libro de
+una versión congelada **leyendo solo `version_tareo` y sus tres tablas hijas** — nunca el padrón, el
+CECO, los turnos, las cuadrillas, las incidencias, las solicitudes ni los parámetros vigentes. Antes de
+escribir recalcula las dos huellas (`IntegridadVerificada`); si no coinciden con las guardadas no se
+entrega nada. Es otra emisión de `ExportadorReportesExcel` (`ExportarTareoHistorico`): la exportación
+ordinaria no cambió.
+
+Hojas, según `ejemplo de tareo final detergentes.xlsx`: la de la planta (títulos en la fila 3, datos
+desde la 4, más una fila `TOTAL`), `VACACIONES`, `DESCANSO MEDICO`, `LICENCIA` y, al final,
+`Trazabilidad`.
+
+- **Horas**: horas decimales = minutos / 60 con dos decimales (`FilaTareoFinalDto.MinutosAHoras`):
+  90 min = `1.50`, no `1.30`. La fila `TOTAL` convierte la **suma de minutos**; sumar a mano las horas
+  ya redondeadas de cada fila puede diferir en centésimas.
+- **Sin dinero**: las columnas monetarias del archivo de referencia (`MOVILIDAD`, reintegros,
+  descuentos) conservan su título y van **vacías**. `SUSPENSION` y el segundo bloque `DIAS … TARDANZA`
+  (columnas Y:AM) también van vacíos: el sistema no tiene ese dato.
+- **Sin diagnóstico**: la versión no lo guarda y la hoja `DESCANSO MEDICO` no tiene esa columna. El
+  `DETALLE` de `LICENCIA` es el tipo de licencia; el sustento libre de la solicitud no se exporta.
+- **`DIA` (días trabajados)**: días con jornada acreditada por el motor —Puntual o Tardanza con minutos
+  trabajados—, tanto si salió de las dos marcas del aparato como de una regularización autorizada (en esos
+  días la entrada y la salida reales del aparato pueden ser nulas: la regularización no las reemplaza). No
+  cuentan las ausencias justificadas, aunque lleven minutos. ⚠️ No es el «día asistido» de la movilidad del
+  tareo ordinario, que exige marca real; si planilla paga movilidad sobre días regularizados es una regla
+  de negocio **sin definir**, y este libro no calcula dinero.
+- **`OBS`**: solo `CESE` (de la fecha de cese congelada). Las observaciones de cada día (qué marcas hubo, qué se
+  regularizó y por qué) están congeladas en `version_tareo_dia` pero no se exportan: el archivo de
+  referencia no tiene detalle diario y el motivo de una regularización es texto libre.
+- Presentación: anchos fijos por columna (los del archivo de referencia), títulos y tres primeras columnas
+  congelados, y celdas sin dato **vacías** (no texto de largo cero).
+- No es la huella de las **entradas** del cálculo (programación, horarios, marcaciones,
+  justificaciones): esa sigue sin existir.
+
+### Generar el Excel final desde la Web (F5-C1)
+
+- `Tareo → «Generar Excel final»` lleva a `/Asistencia/Versiones`, donde se elige periodo y planta y se envía por
+  **POST** (`/Asistencia/GenerarExcelFinal`, con antifalsificación y control de planta). Congela el tareo **ya
+  calculado**: no recalcula. Si no está al día, lo rechaza y pide recalcular.
+- **Los pendientes ya no bloquean.** Días por validar, incompletos, con incidencia, faltas y trabajadores sin
+  marcaciones se congelan tal como están y se informan como advertencia. `PendientesAutorizados` solo es mayor que
+  cero si alguien los **autorizó** (`AutorizarPendientes` con responsable y motivo); sin autorización queda en 0 y el
+  Excel lo dice. Un día pendiente no es una falta confirmada.
+- Sin cambios materiales desde la última versión se **reutiliza** esa (no se duplica); con cambios nace la siguiente y
+  se conservan las anteriores. La v2 en adelante exige un motivo («qué cambió»).
+- La hoja `Trazabilidad` agrega, **al final**, la sección «Situación de los días al validar» (conteos desde la versión
+  congelada). Ninguna fila anterior se movió.
+
+### Validación funcional Trabajo vs Final (F5-C2)
+
+`ValidacionTrabajoVsFinalTests` genera, sobre una misma base SQLite temporal y con el motor real, el libro de trabajo
+(`ExportarTareoFinal`) y el libro final (v1, formato Detergentes) con siete casos: DIU con extras y tardanza, NOC,
+sábado y domingo trabajados, ausencias justificadas (DM, VAC, LCG, LSG, LPAT, PER), día incompleto, regularización
+autorizada junto a una solo solicitada, y un trabajador sin ninguna marcación; más un día en que el aparato no entregó
+su archivo (pendiente, no falta).
+
+- Cada cifra (días, horas, tramos, nocturnidad) se compara contra `tareo_diario` sumado aparte, en los dos libros y en
+  las celdas. Resultado: 147 comparaciones iguales, 0 diferencias.
+- **Fila TOTAL (defecto corregido):** el libro de trabajo sumaba las horas ya redondeadas de cada fila y el final
+  convierte la suma de minutos (0.34 vs 0.33 en tardanza, 6.89 vs 6.90 en HE 25 %). El libro de trabajo ahora
+  convierte también la suma de minutos.
+- **Días trabajados:** en F5-C2 solo el libro final los calculaba; corregido en F5-C2.1 (abajo).
+- **Anexos:** vacaciones, descansos médicos y licencias son las mismas filas en ambos; el diagnóstico sale en el libro
+  de trabajo y nunca en el final.
+- **Diferencias con el archivo de referencia (no corregidas, decisión pendiente):** la hoja `DESCANSO MEDICO` y la hoja
+  `LICENCIA` no traen la columna `EMPRESA` (el cliente, «INTRADEVCO») —la versión congelada no guarda el cliente— ni
+  `DIAGNÓSTICO` (dato de salud, a propósito); el título de la columna 40 es «HRS ORDINARIAS» y el de la referencia
+  «HORAS TRABAJADAS»; la columna E se titula «CENTRO».
+- **Control de desactualización** (`EstadoCalculoTareo`): avisa correctamente ante marcaciones cargadas, justificaciones
+  aprobadas y regularizaciones aprobadas después del cálculo, y no avisa por una justificación solo solicitada ni por
+  generar o exportar. **Falsos positivos conocidos:** renombrar un turno en uso y un cese posterior al periodo marcan
+  el tareo como desactualizado sin cambiar ningún día; con el periodo abierto basta recalcular, con el periodo
+  **cerrado** no se puede recalcular y la v1 no se puede generar.
+- La interfaz ya no muestra «Entregada» / «No entregada» (módulo B6 descartado); las tablas no se tocaron.
+
+### Cierre de coherencia del libro de trabajo (F5-C2.1)
+
+- **`Dias Trabajados` (columna AC) del libro de trabajo ya no va vacía.** Los dos libros usan la misma regla,
+  `Domain.Asistencia.DiaTrabajado.Cuenta(estado, minutosTrabajados)`: Puntual o Tardanza con minutos trabajados
+  (incluye la jornada acreditada por regularización autorizada). Quedan fuera faltas, pendientes de validar,
+  incompletos, descansos y ausencias justificadas (vacaciones, licencias, descanso médico). La calculan
+  `ServicioReportes.ArmarFilasTareoAsync` y `ConstructorTareoFinalHistorico` a partir de los resultados del motor;
+  hay una sola definición. La fila `TOTAL` del libro de trabajo suma esa columna. Antes/después en el caso de prueba:
+  8 días trabajados en total, columna vacía → 8 en ambos libros (3 DIU, 2 NOC, 2 sábado+domingo, 1 regularizado).
+  Las otras cuatro columnas manuales (`Ausencias`, `Tardanza`, `Dias Efectivas`, `Dias Pendientes`) siguen vacías.
+- **Pantalla `Versiones`:** la columna «Pendientes autorizados / Ninguno» pasa a «Autorización de pendientes /
+  Sin autorizar», con la aclaración de que no significa que no haya incidencias (las advertencias y la hoja
+  `Trazabilidad` las cuentan). Solo presentación: el contrato y el modelo no cambian.
+- **Datos clínicos del libro de trabajo — se conserva el diagnóstico.** Aparece únicamente en la columna
+  `DIAGNÓSTICO` de la hoja `Descanso Medico`, que es un requisito vigente (detalle clínico obligatorio de DM, SUBE y
+  SUBA; ver «Brechas de datos») y existe en el archivo de referencia de GCA. Quitarlo exigiría decidir antes si
+  planilla lo sigue necesitando, así que no se tocó. El libro lo exportan solo `COORDINADOR` y `GERENCIA`. Las columnas
+  clínicas de `Vacaciones-Licencias` van vacías y el libro final no lleva ninguna. ⚠️ Pendiente: el `Sustento` de
+  una licencia (texto libre de la solicitud) sale en la columna `Observacion` del libro de trabajo; no es clínico por
+  diseño pero puede contener texto sensible.
+
+### Rótulos con las fechas reales del periodo (F5-C3.1)
+
+Los periodos son configurables (`FechaInicio`/`FechaFin` del catálogo, p. ej. 26/10–25/11): el nombre del mes (`OCTUBRE`,
+que sale de la fecha de inicio) no dice qué días cubre. Solo cambian **rótulos** del libro de trabajo; ninguna columna se
+mueve y ningún dato cambia:
+
+- `Tareo!A3`: `MES: OCTUBRE (PERIODO DEL 26/10/2026 AL 25/11/2026)`. Se escribe después del autoajuste de columnas para no
+  ensanchar `N°`. Las fechas de `AG3`/`AJ3` siguen donde estaban.
+- `Vacaciones-Licencias!G2`/`H2` (antes el nombre del mes y el siguiente): `DIAS EN EL PERIODO (26/10–25/11)` y
+  `DIAS FUERA DEL PERIODO`. G sigue siendo «dentro del periodo» y H «el resto de la duración», que incluye los días
+  **anteriores** al inicio, no solo «el mes siguiente».
+- `Descanso Medico!A2` y la nota junto al título `LICENCIAS`: aclaran que «DIAS EN EL MES» cuenta los días dentro del
+  periodo. Los encabezados de esas hojas no se tocan porque se pegan en la plantilla de planilla.
+- El **Excel final** (formato Detergentes): ver F5-C3.2 abajo.
+
+### Control de desactualización tras F5-B3.2 (verificado en F5-C3.1)
+
+Con el contexto de programación guardado en cada fila, `EstadoCalculoTareo` compara los parámetros que el cálculo usó
+(horario, ventanas, refrigerio, tolerancia, gracia, jornada ordinaria), no `Turno.ModificadoEn`. Renombrar un turno **ya no**
+desactualiza el tareo ni, en un periodo cerrado, bloquea generar o reutilizar la v1. Siguen invalidando: marcaciones
+cargadas o anuladas, justificaciones aprobadas, un cambio efectivo de cualquiera de esos parámetros (solo desde su fecha
+«rige desde»), el turno efectivo de un día y la programación de cuadrillas. Las filas calculadas **antes** de la captura
+(sin contexto) siguen avisando por `Turno.ModificadoEn`. El cese registrado después del periodo ya no avisa (F5-C3.2, abajo).
+
+### Excel final: vacaciones por periodo y cese posterior (F5-C3.2)
+
+- **Hoja `VACACIONES` del Excel final.** El título pasa de `VACACIONES OCTUBRE` a
+  `VACACIONES OCTUBRE (PERIODO DEL 26/10/2026 AL 25/11/2026)` y la columna H, antes `DIAS EN {mes}`, a
+  `DIAS EN EL PERIODO (26/10–25/11)`. G sigue siendo `DIAS FUERA DEL PERIODO`. Posiciones, estructura y cifras no cambian
+  (G fuera + H dentro = `Nro dias`); ningún rótulo de esas columnas es ya un nombre de mes. Las hojas `DESCANSO MEDICO` y
+  `LICENCIA` conservan sus encabezados `DIAS  EN EL MES` (el formato de GCA): siguen contando solo días dentro del
+  periodo, pero su rótulo no lo dice.
+- **Cese posterior al periodo.** `EstadoCalculoTareo` descarta una fila de vigencia (vínculo laboral, asignación de planta,
+  asignación de ID de marcador) o un evento de la ficha **solo si la bitácora demuestra** que todo lo hecho después del
+  cálculo fue mover su fin de vigencia (`FechaCese`/`FechaFin`, y el motivo del cese) y que la fecha anterior y la nueva
+  caen **después del último día del rango** (o no existían). El día siguiente al último sigue vigente, así que ni el
+  último día ni su continuidad nocturna cambian. Siguen avisando: un cese dentro del rango (incluido su último día), mover
+  un cese de fuera a dentro, cambiar el ingreso o la planta, cualquier fila tocada **sin rastro** en la bitácora y un
+  detalle ilegible. Lo fijan `CeseYVigenciaDelTareoTests` (con el interceptor de auditoría real) y la prueba central
+  compara el tareo recalculado: si recalcular no cambia ni un minuto, el aviso era un falso positivo.

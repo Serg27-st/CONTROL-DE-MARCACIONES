@@ -1,5 +1,6 @@
 using ControlMarcacion.Domain.Catalogos;
 using ControlMarcacion.Domain.Comun;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
 namespace ControlMarcacion.Infrastructure.Persistencia;
@@ -32,6 +33,68 @@ namespace ControlMarcacion.Infrastructure.Persistencia;
 /// </remarks>
 internal static class GuardiaDePeriodo
 {
+    // SQLite agrupa BUSY_SNAPSHOT en BUSY. En ambos casos hay que abandonar
+    // la instantánea antes de decidir si se puede volver a intentar.
+    internal static bool EsContencionSqlite(Exception error) =>
+        (error as SqliteException ?? error.InnerException as SqliteException)?.SqliteErrorCode is 5 or 6;
+
+    internal static async Task<T> EjecutarEscrituraSqliteAsync<T>(
+        this MarcacionDbContext contexto,
+        Func<Task<T>> operacion,
+        string accion,
+        CancellationToken cancelacion)
+    {
+        // Si el llamador ya abrió una transacción, él controla su confirmación y reversión.
+        if (contexto.Database.CurrentTransaction is not null)
+        {
+            return await operacion().ConfigureAwait(false);
+        }
+
+        try
+        {
+            await contexto.Database.OpenConnectionAsync(cancelacion).ConfigureAwait(false);
+            try
+            {
+                var conexion = (SqliteConnection)contexto.Database.GetDbConnection();
+                // Una escritura que invalida la instantánea obliga a abandonar la orden
+                // completa. Reintentar aplicaría la orden sobre datos distintos.
+                await using var sqlite = conexion.BeginTransaction(deferred: true);
+                await using var transaccion = await contexto.Database.UseTransactionAsync(sqlite, cancelacion)
+                    .ConfigureAwait(false);
+                var resultado = await operacion().ConfigureAwait(false);
+                await transaccion!.CommitAsync(cancelacion).ConfigureAwait(false);
+                return resultado;
+            }
+            finally
+            {
+                await contexto.Database.CloseConnectionAsync().ConfigureAwait(false);
+            }
+        }
+        catch (DbUpdateConcurrencyException error) when (
+            error.Entries.FirstOrDefault(e => e.Entity is Periodo)?.Entity is Periodo periodo)
+        {
+            contexto.ChangeTracker.Clear();
+            throw await contexto.ExplicarChoqueAsync(periodo.Id, accion, cancelacion).ConfigureAwait(false);
+        }
+        catch (Exception error) when (EsContencionSqlite(error))
+        {
+            contexto.ChangeTracker.Clear();
+            throw new ReglaNegocioException(
+                "Otra operación modificó la base durante el cambio. No se guardó nada. Actualice la pantalla y vuelva a intentarlo.");
+        }
+        catch (DbUpdateException error) when (error.InnerException is SqliteException { SqliteErrorCode: 19 } sqlite
+            && sqlite.Message.Contains("traslado_temporal_cuadrilla:", StringComparison.Ordinal))
+        {
+            contexto.ChangeTracker.Clear();
+            throw new ReglaNegocioException("La operación es incompatible con un traslado temporal de cuadrilla. No se guardó nada.");
+        }
+        catch
+        {
+            contexto.ChangeTracker.Clear();
+            throw;
+        }
+    }
+
     /// <summary>
     /// Ata la escritura pendiente al estado actual del periodo.
     /// </summary>

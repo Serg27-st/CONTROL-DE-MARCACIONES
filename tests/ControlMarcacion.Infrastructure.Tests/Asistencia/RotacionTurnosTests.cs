@@ -10,6 +10,7 @@ using ControlMarcacion.Infrastructure.Persistencia;
 using ControlMarcacion.Infrastructure.Persistencia.Consultas;
 using ControlMarcacion.Infrastructure.Persistencia.Repositorios;
 using ControlMarcacion.Infrastructure.Persistencia.Servicios;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Shouldly;
 using Xunit;
@@ -31,7 +32,7 @@ namespace ControlMarcacion.Infrastructure.Tests.Asistencia;
 public sealed class RotacionTurnosTests : IDisposable
 {
     /// <summary>Aparato de las marcaciones de prueba.</summary>
-    private const long EquipoDePrueba = 1;
+    private const long EquipoDePrueba = 13;
 
     private const long PlantaP01 = 3;
     private const long PuestoOperario = 1;
@@ -41,13 +42,16 @@ public sealed class RotacionTurnosTests : IDisposable
     private const long Diurno = 1;
     private const long Nocturno = 2;
 
+    private readonly SqliteConnection conexion;
     private readonly MarcacionDbContext contexto;
     private readonly ServicioCalculoTareo servicio;
 
     public RotacionTurnosTests()
     {
+        conexion = new SqliteConnection("Data Source=:memory:");
+        conexion.Open();
         var opciones = new DbContextOptionsBuilder<MarcacionDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .UseSqlite(conexion)
             .Options;
 
         contexto = new MarcacionDbContext(opciones);
@@ -56,7 +60,11 @@ public sealed class RotacionTurnosTests : IDisposable
         servicio = new ServicioCalculoTareo(contexto, new AlcanceSinRestriccion(), CoberturaDePrueba.TodoCargado(), NullLogger<ServicioCalculoTareo>.Instance);
     }
 
-    public void Dispose() => contexto.Dispose();
+    public void Dispose()
+    {
+        contexto.Dispose();
+        conexion.Dispose();
+    }
 
     /// <summary>
     /// El defecto que motivó todo esto: una marca no puede pertenecer a dos días.
@@ -94,6 +102,53 @@ public sealed class RotacionTurnosTests : IDisposable
         jueves.EntradaReal.ShouldBeNull();
         jueves.SalidaReal.ShouldBeNull();
         jueves.Estado.ShouldBe(EstadoTareo.Falta);
+    }
+
+    /// <summary>
+    /// BUG-001: un NOC que sigue asignado en domingo conserva ese día como descanso. Sin
+    /// una marca dominical que pruebe trabajo real, su margen de salida no puede tomar la
+    /// entrada del DIU efectivo del lunes.
+    /// </summary>
+    [Fact]
+    public async Task Descanso_NOC_del_domingo_no_reclama_la_entrada_DIU_del_lunes()
+    {
+        var periodo = new Periodo
+        {
+            Codigo = "BUG-001",
+            Nombre = "Regresión BUG-001",
+            FechaInicio = new DateOnly(2026, 11, 23),
+            FechaFin = new DateOnly(2026, 11, 23),
+            Estado = EstadoPeriodo.Abierto,
+            Activo = true
+        };
+        contexto.Periodos.Add(periodo);
+        await contexto.SaveChangesAsync(CancellationToken.None);
+
+        var id = await CrearAsync(
+            (Nocturno, new DateOnly(2020, 1, 1), new DateOnly(2026, 11, 22)),
+            (Diurno, new DateOnly(2026, 11, 23), null));
+        await MarcarAsync(id,
+            new DateTime(2026, 11, 23, 7, 0, 0),
+            new DateTime(2026, 11, 23, 17, 21, 0));
+
+        await servicio.RecalcularPeriodoAsync(periodo.Id, "test", CancellationToken.None);
+
+        var lunes = await LeerAsync(id, new DateOnly(2026, 11, 23));
+        lunes.EntradaReal.ShouldBe(new DateTime(2026, 11, 23, 7, 0, 0));
+        lunes.SalidaReal.ShouldBe(new DateTime(2026, 11, 23, 17, 21, 0));
+        lunes.MinutosTrabajados.ShouldBe(576);
+        lunes.MinutosOrdinarios.ShouldBe(576);
+        lunes.Estado.ShouldBe(EstadoTareo.Puntual);
+        lunes.RequiereValidacion.ShouldBeFalse();
+        (await contexto.MarcacionesCrudas.AsNoTracking()
+                .Where(m => m.IdMarcador == NumeroDe(id))
+                .OrderBy(m => m.FechaHora)
+                .Select(m => m.FechaHora)
+                .ToListAsync(CancellationToken.None))
+            .ShouldBe([
+                new DateTime(2026, 11, 23, 7, 0, 0),
+                new DateTime(2026, 11, 23, 17, 21, 0)
+            ]);
     }
 
     /// <summary>
@@ -260,18 +315,21 @@ public sealed class RotacionTurnosTests : IDisposable
     }
 
     /// <summary>
-    /// Red de seguridad: ante un solapamiento en la base, manda la asignación más reciente.
+    /// Red de seguridad: ante un solapamiento en la base, el día NO se resuelve por orden de llegada ni por «gana la
+    /// más reciente»: queda sin turno, marcado como error de configuración y explicado.
     /// </summary>
     /// <remarks>
-    /// Guardar esto ya no es posible —<c>ValidadorVigencias</c> lo rechaza—, pero puede
-    /// haber quedado de antes o entrar por un arreglo manual. Lo que no puede pasar es que
-    /// el resultado dependa del orden en que la base devuelva las filas.
+    /// Guardar esto ya no es posible —<c>ValidadorVigencias</c> lo rechaza—, pero puede haber quedado de antes o entrar
+    /// por un arreglo manual. Hasta F5-B3 ganaba la asignación que empezó después; <c>ResolvedorProgramacionEfectiva</c>
+    /// (la única fuente del turno efectivo, la misma que usan el detector y los reportes) trata el solapamiento como
+    /// error de configuración: elegir una en silencio calculaba una jornada que nadie programó. Lo que sigue
+    /// garantizado es que el resultado no depende del orden en que la base devuelva las filas.
     /// </remarks>
     [Fact]
-    public async Task Ante_asignaciones_solapadas_gana_la_que_empezo_despues()
+    public async Task Ante_asignaciones_solapadas_el_dia_queda_sin_turno_explicado_y_no_depende_del_orden()
     {
         var id = await CrearAsync(
-            (Diurno, new DateOnly(2026, 7, 1), null),
+            (Diurno, new DateOnly(2026, 7, 1), new DateOnly(2026, 7, 8)),
             (Nocturno, new DateOnly(2026, 7, 6), null));
 
         await MarcarAsync(id,
@@ -280,10 +338,24 @@ public sealed class RotacionTurnosTests : IDisposable
 
         await servicio.RecalcularPeriodoAsync(PeriodoJulio2026, "test", CancellationToken.None);
 
-        var lunes = await LeerAsync(id, new DateOnly(2026, 7, 6));
+        // 6 y 7/07: las dos asignaciones rigen a la vez. 9/07 en adelante: solo la nocturna, sin conflicto.
+        foreach (var dia in new[] { new DateOnly(2026, 7, 6), new DateOnly(2026, 7, 7), new DateOnly(2026, 7, 8) })
+        {
+            var fila = await LeerAsync(id, dia);
+            fila.TurnoId.ShouldBeNull($"{dia}: ninguna de las dos gana");
+            fila.Observacion.ShouldNotBeNull().ShouldContain("solapadas");
+            fila.MinutosTrabajados.ShouldBe(0, "no se inventa una jornada con un turno que nadie eligió");
+        }
 
-        lunes.TurnoId.ShouldBe(Nocturno);
-        lunes.MinutosTrabajados.ShouldBe(720);
+        (await LeerAsync(id, new DateOnly(2026, 7, 9))).TurnoId.ShouldBe(Nocturno);
+
+        // Idempotente: recalcular otra vez deja lo mismo.
+        var antes = await contexto.TareosDiarios.AsNoTracking().Where(t => t.TrabajadorId == id)
+            .OrderBy(t => t.Fecha).Select(t => new { t.Fecha, t.TurnoId, t.Estado, t.MinutosTrabajados }).ToListAsync();
+        await servicio.RecalcularPeriodoAsync(PeriodoJulio2026, "test", CancellationToken.None);
+        (await contexto.TareosDiarios.AsNoTracking().Where(t => t.TrabajadorId == id)
+            .OrderBy(t => t.Fecha).Select(t => new { t.Fecha, t.TurnoId, t.Estado, t.MinutosTrabajados }).ToListAsync())
+            .ShouldBe(antes);
     }
 
     // ------------------------------------------------------------------
@@ -549,7 +621,8 @@ public sealed class RotacionTurnosTests : IDisposable
 
         var dia = await LeerAsync(id, new DateOnly(2026, 7, 13));
         dia.Estado.ShouldBe(EstadoTareo.SinHorario);
-        dia.Observacion!.ShouldContain("cuadrilla que no tenía ciclo programado");
+        // Texto de ResolvedorProgramacionEfectiva: es la misma explicación que ven el detector y los reportes.
+        dia.Observacion!.ShouldContain("no tiene un ciclo vigente en esa fecha");
     }
 
     [Fact]
@@ -600,7 +673,7 @@ public sealed class RotacionTurnosTests : IDisposable
         siguiente.EntradaReal.ShouldBe(new DateTime(2026, 7, 8, 7, 0, 0));
     }
 
-    private ServicioCuadrillas Cuadrillas() => new(contexto);
+    private ServicioCuadrillas Cuadrillas() => new(contexto, new AlcanceSinRestriccion());
 
     private Task ProgramarConDescansoAsync(
         long cuadrillaId,
@@ -730,6 +803,7 @@ public sealed class RotacionTurnosTests : IDisposable
     {
         var carga = new ImportacionMarcador
         {
+            EquipoId = EquipoDePrueba,
             NombreArchivo = "rotacion.txt",
             HashContenido = new string('d', 64),
             FechaCarga = new DateTime(2026, 8, 1, 9, 0, 0),

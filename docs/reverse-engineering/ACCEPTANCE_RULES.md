@@ -37,10 +37,17 @@ Estas reglas prevalecen sobre `CLAUDE.md`, comentarios, semillas y pruebas antig
   efectivamente trabajados; no se completa automáticamente una jornada.
 - **FER-NAC-04:** si existe descanso sustitutorio, bajo la regla general no corresponde el
   adicional de base del trabajo + 100 %. El sistema debe distinguir ambas variantes.
-- **FER-NAC-05:** una jornada iniciada en día laborable que cruza hacia un feriado conserva
-  el tratamiento de su día de inicio; el tramo posterior a medianoche no se reclasifica.
-- **FER-NAC-06:** una jornada iniciada en el feriado se evalúa como trabajo en feriado,
-  incluso si termina al día siguiente, sin duplicar minutos físicos.
+- **FER-NAC-05:** una jornada iniciada en día laborable que cruza hacia un feriado se imputa
+  a su fecha de inicio y no duplica minutos. **Cambio de criterio F6-R3.2 (GCA):** el tramo
+  posterior a medianoche que cae dentro del feriado **sí** se clasifica como HE100; antes se
+  conservaba el tratamiento completo del día de inicio.
+- **FER-NAC-06:** una jornada iniciada en el feriado se imputa a la fecha del feriado, incluso
+  si termina al día siguiente, sin duplicar minutos físicos. **Cambio de criterio F6-R3.2
+  (GCA):** solo lo trabajado dentro del feriado es HE100; los minutos posteriores que caen
+  en un día hábil se clasifican según el turno efectivo y su régimen. Antes toda la jornada se
+  trataba como feriado hasta D+1.
+- **FER-NAC-05/06 (qué NO cambia):** a qué fila va la jornada (la fecha de inicio), la ausencia de
+  duplicados entre días y entre periodos, y el reparto sábado→domingo.
 - **FER-NAC-07:** feriado nacional y día no laborable compensable son conceptos distintos;
   el segundo no activa automáticamente base + 100 %.
 - **FER-NAC-08:** los minutos de feriado trabajado constituyen una única cantidad física.
@@ -103,8 +110,8 @@ Documento detallado: `BD_02_HOLIDAY_REST_COINCIDENCE.md`.
 | FER-NAC-02 | Feriado trabajado sin sustitutorio | NEGOCIO CONFIRMADO | Una cantidad física; adicional = base del trabajo + 100 % | `FeriadoTrabajado` desglosa N de base + N de recargo; derecho ordinario separado | FER-002 completo | COINCIDE; sustitutorio separado en FER-003 |
 | FER-NAC-03 | Trabajo parcial en feriado | NEGOCIO CONFIRMADO | Base y 100 % proporcionales a minutos reales | Base y recargo usan los extremos reales, sin completar jornada | FER-002 parcial | COINCIDE |
 | FER-NAC-04 | Descanso sustitutorio | NEGOCIO CONFIRMADO | Con sustitutorio no se genera el adicional general por trabajo + 100 % | No existe campo, entidad ni workflow de descanso sustitutorio | Contrato futuro FER-NAC-04 | NO IMPLEMENTADO |
-| FER-NAC-05 | Jornada cruza hacia feriado | NEGOCIO CONFIRMADO | Conserva tratamiento de la fecha de inicio | `EsFeriado` se resuelve con `FechaJornada`; un NOC previo no toma el feriado siguiente | FER-NAC-05 directo | COINCIDE |
-| FER-NAC-06 | Jornada inicia en feriado | NEGOCIO CONFIRMADO | Se evalúa como feriado aunque termine al día siguiente | `EsFeriado` usa la fecha de inicio y clasifica la jornada completa una sola vez | FER-NAC-06 directo | COINCIDE |
+| FER-NAC-05 | Jornada cruza hacia feriado | NEGOCIO CONFIRMADO; **criterio modificado en F6-R3.2** | La jornada se imputa a la fecha de inicio; los minutos que caen dentro del feriado son HE100 y el resto sigue la regla del turno | `EntradaCalculo.EsFeriadoDiaSiguiente` + `RepartirCruceDeFeriado` (reparto por tramo calendario, igual que sábado→domingo) | FER-NAC-05 directo + F6R32 | COINCIDE (nuevo criterio) |
+| FER-NAC-06 | Jornada inicia en feriado | NEGOCIO CONFIRMADO; **criterio modificado en F6-R3.2** | Se imputa al feriado; solo lo trabajado dentro del feriado es HE100 y los minutos posteriores en día hábil siguen el turno | `EsFeriado` fija la fila; `RepartirCruceDeFeriado` parte a las 00:00 y clasifica cada tramo una sola vez | FER-NAC-06 directo + F6R32 | COINCIDE (nuevo criterio) |
 | FER-NAC-07 | Feriado ≠ no laborable compensable | NEGOCIO CONFIRMADO | Clasificación explícita y efectos diferentes | `Feriado` distingue alcance nacional por `PlantaId = null`, pero mezcla bajo el mismo concepto fechas locales/paradas y no modela día compensable | Contrato futuro FER-NAC-07 | GAP DE MODELO |
 | FER-NAC-08 | Liquidación de feriado | NEGOCIO CONFIRMADO | Minutos físicos únicos; valorización base + 100 %; ordinario del feriado separado | R-P1-01 excluye ordinarios superpuestos y liquida `FeriadoTrabajado` sobre una sola base | Contrato futuro FER-NAC-08 | COINCIDE EN CÓDIGO; falta contrato directo |
 | VIG-LIQ-01 | Categorías superpuestas | DOCUMENTACIÓN VIGENTE + NEGOCIO | Una base no se suma dos veces | Nocturnidad aporta solo prima; ordinarios se excluyen de días no laborables trabajados y HE100/descanso aporta su base una vez | LIQ-03/04, LIQ-HE-NOC-01 | COINCIDE |

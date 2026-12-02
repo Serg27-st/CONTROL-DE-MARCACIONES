@@ -1,0 +1,52 @@
+@model RevisionCuadrillaDto
+<section class="tarjeta" id="revision" aria-labelledby="titulo-revision" tabindex="-1">
+    <h2 id="titulo-revision">Revisión de la propuesta</h2>
+    <dl class="panel-datos">
+        <div><dt>Desde</dt><dd>@Model.Desde.ToString("dd/MM/yyyy")</dd></div>
+        <div><dt>Hasta</dt><dd>@(Model.Hasta?.ToString("dd/MM/yyyy") ?? "Sin fin definido")</dd></div>
+        @if (Model.Ancla is { } ancla)
+        {
+            <div><dt>Ancla</dt><dd>@ancla.ToString("dd/MM/yyyy")</dd></div>
+        }
+        @if (Model.RetornoDesde is { } retorno)
+        {
+            <div><dt>Retorno al origen</dt><dd>@retorno.ToString("dd/MM/yyyy") · Fase del calendario</dd></div>
+        }
+        <div><dt>Trabajadores en la revisión</dt><dd>@Model.Personas.Count</dd></div>
+    </dl>
+    <p class="aviso aviso-alerta" role="status">
+        <strong>Posible recálculo.</strong> @Model.TareosEnRango fila(s) de tareo en el alcance consultado.
+        La revisión no confirma el impacto en el tareo.
+    </p>
+    @if (Model.DiferenciasDetectadas is { } diferencias)
+    {
+        <p>La propuesta cambia la programación de @diferencias jornada(s) al compararla con la vigente.</p>
+    }
+    @if (Model.MuestraParcial)
+    {
+        <p>Se muestra una parte del calendario, hasta 14 días y 20 personas. La confirmación aplica el intervalo completo.</p>
+    }
+    @if (Model.Personas.Count > 0)
+    {
+        <details class="cuad-desplegable">
+            <summary>Trabajadores en el alcance</summary>
+            <ul class="cuad-personas-resumen">
+                @foreach (var persona in Model.Personas)
+                {
+                    <li>@persona.Nombre · @persona.Documento</li>
+                }
+            </ul>
+        </details>
+    }
+    <div class="tabla-contenedor cuad-scroll" tabindex="0" role="region" aria-label="Comparación de turnos de la propuesta">
+        <table class="tabla">
+            <thead><tr><th scope="col">Fecha</th><th scope="col">Programación</th><th scope="col">Actual</th><th scope="col">Propuesta</th><th scope="col">Procedencia</th></tr></thead>
+            <tbody>
+                @foreach (var jornada in Model.Jornadas)
+                {
+                    <tr><td>@jornada.Fecha.ToString("dd/MM/yyyy")</td><th scope="row">@(jornada.Nombre ?? "Cuadrilla")</th><td>@(jornada.Antes ?? "—")</td><td>@jornada.Turno</td><td>@(jornada.Procedencia ?? "—")</td></tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</section>

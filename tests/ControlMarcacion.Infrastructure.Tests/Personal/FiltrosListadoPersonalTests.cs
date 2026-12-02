@@ -131,21 +131,58 @@ public sealed class FiltrosListadoPersonalTests : IDisposable
         fila.TurnoVigente.ShouldBe("Cuadrilla A");
     }
 
+    [Fact]
+    public async Task B3B_el_filtro_aplica_la_excepcion_sin_cambiar_la_membresia()
+    {
+        var hoy = DateOnly.FromDateTime(DateTime.Now);
+        var cuadrilla = new Cuadrilla { Codigo = "B3B", Nombre = "B3B", PlantaId = PlantaIntracan };
+        var ciclo = new ProgramacionCuadrilla
+        {
+            Cuadrilla = cuadrilla, FechaInicio = hoy, FechaFin = hoy, FechaAncla = hoy,
+            Tramos = [new TramoRotacion { Orden = 1, TurnoId = 2, Dias = 1 }]
+        };
+        var trabajador = Trabajador("70000004", "EXCEPCIÓN", hoy);
+        var baseCuadrilla = new AsignacionTurno { Cuadrilla = cuadrilla, FechaInicio = hoy, FechaFin = hoy };
+        trabajador.AsignacionesTurno.Add(baseCuadrilla);
+        contexto.AddRange(ciclo, trabajador);
+        await contexto.SaveChangesAsync();
+
+        (await Ids(new FiltroTrabajadores { TurnoId = 2 })).ShouldContain(trabajador.Id);
+        var excepcion = Programacion.ResolvedorProgramacionEfectivaTests.CrearExcepcion(trabajador, hoy, hoy, TurnoDiurno);
+        excepcion.PlantaId = PlantaIntracan;
+        contexto.ExcepcionesTurno.Add(excepcion);
+        await contexto.SaveChangesAsync();
+
+        (await Ids(new FiltroTrabajadores { TurnoId = 2 })).ShouldNotContain(trabajador.Id);
+        (await Ids(new FiltroTrabajadores { TurnoId = TurnoDiurno })).ShouldContain(trabajador.Id);
+        var fila = (await consulta.ListarAsync(new FiltroTrabajadores { Busqueda = trabajador.NumeroDocumento }))
+            .Elementos.ShouldHaveSingleItem();
+        fila.TurnoVigente.ShouldBe("DIU");
+        (await consulta.ObtenerPanelAsync(trabajador.Id))!.Turno.ShouldStartWith("DIU");
+        (await contexto.AsignacionesTurno.AsNoTracking().SingleAsync(a => a.TrabajadorId == trabajador.Id))
+            .Id.ShouldBe(baseCuadrilla.Id);
+    }
+
     private async Task<long[]> Ids(FiltroTrabajadores filtro) =>
         [.. (await consulta.ListarAsync(filtro, CancellationToken.None)).Elementos.Select(t => t.Id)];
 
-    private static Trabajador Trabajador(string documento, string apellido, DateOnly ingreso) => new()
+    private static Trabajador Trabajador(string documento, string apellido, DateOnly ingreso)
     {
-        TipoDocumentoId = 1,
-        NumeroDocumento = documento,
-        ApellidoPaterno = apellido,
-        ApellidoMaterno = "PRUEBA",
-        Nombres = "FILTRO",
-        Sexo = Sexo.Masculino,
-        EmpresaId = 1,
-        TipoPlanilla = TipoPlanilla.Obrero,
-        PlantaId = PlantaIntracan,
-        PuestoId = 1,
-        FechaIngreso = ingreso
-    };
+        var trabajador = new Trabajador
+        {
+            TipoDocumentoId = 1,
+            NumeroDocumento = documento,
+            ApellidoPaterno = apellido,
+            ApellidoMaterno = "PRUEBA",
+            Nombres = "FILTRO",
+            Sexo = Sexo.Masculino,
+            EmpresaId = 1,
+            TipoPlanilla = TipoPlanilla.Obrero,
+            PlantaId = PlantaIntracan,
+            PuestoId = 1,
+            FechaIngreso = ingreso
+        };
+        trabajador.AbrirVinculo("prueba");
+        return trabajador;
+    }
 }

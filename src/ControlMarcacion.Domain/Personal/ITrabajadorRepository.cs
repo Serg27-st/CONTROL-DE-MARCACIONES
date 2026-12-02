@@ -59,6 +59,17 @@ public interface ITrabajadorRepository
 
     Task<int> GuardarCambiosAsync(CancellationToken cancelacion = default);
 
+    Task<bool> HayExcepcionTurnoAutorizadaAsync(
+        long trabajadorId, DateOnly desde, DateOnly? hasta, long? turnoCompatible,
+        CancellationToken cancelacion = default);
+
+    Task ProtegerContinuidadExcepcionesAsync(long trabajadorId, DateOnly desde, DateOnly? hasta,
+        long? turnoId, long? cuadrillaId, IReadOnlyCollection<long>? plantasVisibles,
+        CancellationToken cancelacion = default);
+
+    /// <summary>Coordina las lecturas y el guardado de un cambio laboral en una sola escritura.</summary>
+    Task<T> EjecutarCambioLaboralAsync<T>(Func<Task<T>> operacion, CancellationToken cancelacion = default);
+
     /// <summary>
     /// Persiste un reingreso y traduce la colisión del índice que impide dos vínculos
     /// abiertos en un mensaje funcional. El guardado sigue siendo una sola transacción.

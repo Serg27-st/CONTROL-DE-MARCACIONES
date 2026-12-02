@@ -5,6 +5,7 @@ using ControlMarcacion.Application.Seguridad;
 using ControlMarcacion.Domain.Catalogos;
 using ControlMarcacion.Domain.Comun;
 using ControlMarcacion.Domain.Personal;
+using ControlMarcacion.Domain.Solicitudes;
 using ControlMarcacion.Infrastructure.Persistencia;
 using ControlMarcacion.Infrastructure.Persistencia.Auditoria;
 using ControlMarcacion.Infrastructure.Seguridad;
@@ -69,6 +70,27 @@ public sealed class PreparacionTareoAutorizacionHttpTests
         html.ShouldNotContain(DocumentoAjeno);
         html.ShouldNotContain(Visible);
         html.ShouldContain("0");
+    }
+
+    [Fact]
+    public async Task B4_excepciones_HTTP_exigen_coordinador_planta_y_antifalsificacion()
+    {
+        await using var factory = new AplicacionWebFactory();
+        using var cliente = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        await factory.SembrarEscenarioAsync();
+        var (visible, ajeno) = await factory.SembrarExcepcionesAsync();
+
+        using var vigente = await cliente.GetAsync($"/Solicitudes/ExcepcionVigente?trabajadorId={visible}&fecha=2026-07-20");
+        vigente.StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await vigente.Content.ReadAsStringAsync()).ShouldContain("version");
+        using var fueraDelAlcance = await cliente.GetAsync($"/Solicitudes/ExcepcionVigente?trabajadorId={ajeno}&fecha=2026-07-20");
+        fueraDelAlcance.StatusCode.ShouldBe(HttpStatusCode.NotFound);
+        using var sinToken = await cliente.PostAsync("/Solicitudes/SustituirExcepcionTurno", null);
+        sinToken.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+
+        cliente.DefaultRequestHeaders.Add("X-Rol-Prueba", RolesSistema.Administrador);
+        using var sinRol = await cliente.PostAsync("/Solicitudes/SustituirExcepcionTurno", null);
+        sinRol.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
     }
 
     private sealed class AplicacionWebFactory : WebApplicationFactory<Program>
@@ -151,6 +173,27 @@ public sealed class PreparacionTareoAutorizacionHttpTests
             await contexto.SaveChangesAsync();
         }
 
+        public async Task<(long Visible, long Ajeno)> SembrarExcepcionesAsync()
+        {
+            using var scope = Services.CreateScope();
+            var contexto = scope.ServiceProvider.GetRequiredService<MarcacionDbContext>();
+            var trabajadores = await contexto.Trabajadores.Include(t => t.PeriodosLaborales)
+                .Where(t => t.NumeroDocumento == "93999991" || t.NumeroDocumento == DocumentoAjeno)
+                .OrderBy(t => t.PlantaId).ToListAsync();
+            var fecha = new DateOnly(2026, 7, 20);
+            foreach (var trabajador in trabajadores)
+            {
+                contexto.ExcepcionesTurno.Add(new ExcepcionTurno
+                {
+                    TrabajadorId = trabajador.Id, PeriodoLaboralId = trabajador.PeriodosLaborales.Single().Id,
+                    PlantaId = trabajador.PlantaId, FechaInicio = fecha, FechaFin = fecha, TurnoId = 1,
+                    AutorizadoPorUsuario = "prueba", AutorizadoEn = DateTime.Now, MotivoAutorizacion = "Prueba de acceso"
+                });
+            }
+            await contexto.SaveChangesAsync();
+            return (trabajadores[0].Id, trabajadores[1].Id);
+        }
+
         public override async ValueTask DisposeAsync()
         {
             await base.DisposeAsync();
@@ -211,11 +254,12 @@ public sealed class PreparacionTareoAutorizacionHttpTests
 
         protected override Task<AuthenticateResult> HandleAuthenticateAsync()
         {
+            var rol = Request.Headers["X-Rol-Prueba"].FirstOrDefault() ?? RolesSistema.Coordinador;
             var identidad = new ClaimsIdentity(
             [
                 new Claim(ClaimTypes.NameIdentifier, UsuarioId),
                 new Claim(ClaimTypes.Name, "coord.catready@prueba.local"),
-                new Claim(ClaimTypes.Role, RolesSistema.Coordinador)
+                new Claim(ClaimTypes.Role, rol)
             ], Esquema);
             var principal = new ClaimsPrincipal(identidad);
             var ticket = new AuthenticationTicket(principal, Esquema);

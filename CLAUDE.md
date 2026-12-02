@@ -808,6 +808,37 @@ generada). Empaquetado y despliegue en `docs/05-despliegue.md`.
   ⚠️ **No acredita los minutos del permiso como trabajados**: un permiso con goce de dos
   horas deja el día con la jornada realmente marcada. Si GCA paga esas horas es una regla
   que hay que confirmar antes de escribirla.
+  **Excepción confirmada por GCA (F6-R3): movilidad empresarial autorizada.** Un tipo de
+  ausencia con `Comportamiento = MovilidadEmpresarial` (por horas, se da de alta desde
+  `/TiposAusencia`; no hay semilla ni migración) además de perdonar la tardanza **acredita
+  como jornada** los minutos del retraso que cubre la ventana autorizada: DIU 07:00–17:21,
+  entrada 07:40, ventana 07:00–07:40 ⇒ tardanza 0 y 576 ordinarios; con 07:00–07:30 ⇒
+  tardanza 10 y 566. La jornada pasa por `Jornada` con la entrada corrida y la marca del
+  equipo (`EntradaReal`) **no se toca**; es idempotente y, al haber una sola justificación
+  por día, no se acredita dos veces. Solo aplica a días laborables.
+- **Feriado trabajado = todo HE100 (F6-R3).** `Repartir` ya no guarda ordinario hasta la
+  jornada en feriado: 576 trabajados, 0 ordinarios/HE25/HE35 y HE100 derivado de los
+  trabajados, igual que el domingo.
+- **Jornada que cruza medianoche con un feriado (F6-R3.2, GCA).** La jornada sigue imputada a su
+  **fecha de inicio** y no duplica minutos entre días ni periodos (FER-NAC-05/06 en eso no cambian),
+  pero lo trabajado **dentro del feriado es HE100** aunque pase de las 00:00, y lo de fuera sigue la
+  regla del turno: NOC laborable→feriado 255 ord + 321 HE100; feriado→día hábil 255 HE100 + 321
+  ordinarios; sábado→domingo no cambia. `EntradaCalculo.EsFeriadoDiaSiguiente` lo resuelve
+  `ServicioCalculoTareo`; el reparto es `RepartirCruceDeFeriado` (por tramo calendario, igual que el
+  sábado→domingo) y **el HE100 es siempre el remanente** `trabajados − ord − 25 − 35`
+  (`ProyeccionAl100`, única regla de los dos Excel y la liquidación). Versiones selladas con el motor
+  anterior conservan su proyección (`VersionMotor` …`HE100-v1`/`v2`); las nuevas llevan `…HE100-v3`.
+  **Nocturnos al 100 % exactos (F6-R3.4).** `TareoDiario.MinutosExtra100Nocturnos` (nullable, migración
+  aditiva `ExactitudNocturnosHe100`; también en `version_tareo_dia`) guarda la intersección exacta
+  nocturnos ∩ HE100, calculada por el motor con los mismos intervalos del reparto y el refrigerio
+  descontado donde cae su ventana. `ProyeccionAl100` (modo `NocturnosExactos`, versiones `v3` y libros
+  vivos) lo usa cuando existe; con `NULL` conserva la derivación histórica y **nunca** reconstruye con
+  el catálogo de turnos de hoy. Entra en la huella solo cuando no es nulo (las huellas de v1/v2 no
+  cambian). Es `NULL` en filas sin HE100 y en las calculadas antes: recalcular los periodos abiertos.
+  ⚠️ Tras desplegar hay que **recalcular** los periodos con feriados trabajados: una fila vieja de un
+  motor anterior no se reinterpreta como cruce (solo lo es la que deja remanente).
+- **D-04 (F6-R3)**: en descanso semanal trabajado la salida anticipada es 0 (no hay jornada
+  que completar). Tardanza y feriado conservan sus indicadores hasta que GCA decida.
 - **Bandeja de incidencias** (`/Incidencias`): los días que el sistema **no puede resolver
   solo**. Fecha, trabajador, turno, entrada, salida, qué pasa, qué hacer y el botón que lo
   resuelve. Antes había que salir a `/Justificaciones/Crear` y volver a teclear trabajador

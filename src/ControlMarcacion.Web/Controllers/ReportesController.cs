@@ -47,6 +47,7 @@ public sealed class ReportesController(
         var resultado = ResultadoPaginado.Vacio<ResumenTareoDto>(ResumenTareoVm.FilasPorPagina);
         var totales = TotalesResumenTareo.Vacio;
         MetadatosReporte? metadatos = null;
+        var consultaFallida = false;
 
         if (filtro.EstaCompleto)
         {
@@ -68,13 +69,12 @@ public sealed class ReportesController(
             }
             catch (RecursoNoEncontradoException)
             {
+                consultaFallida = true;
                 TempData["Error"] = "El periodo elegido ya no existe.";
             }
             catch (ReglaNegocioException excepcion)
             {
-                // Alcance incompleto o mal formado, o falta un parámetro legal (RMV,
-                // sobretasa nocturna o sueldo básico) para resolver el bono nocturno: se
-                // avisa en vez de mostrar un 500 o, peor, un bono en cero sin explicación.
+                consultaFallida = true;
                 TempData["Error"] = excepcion.Message;
             }
         }
@@ -87,6 +87,7 @@ public sealed class ReportesController(
             Metadatos = metadatos,
             Resultado = resultado,
             Totales = totales,
+            ConsultaFallida = consultaFallida,
             Periodos = catalogos.Periodos,
             Empresas = catalogos.Empresas,
             Plantas = catalogos.Plantas,

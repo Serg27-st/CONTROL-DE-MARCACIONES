@@ -1,6 +1,7 @@
 using ControlMarcacion.Application.Catalogos;
 using ControlMarcacion.Application.Catalogos.Dto;
 using ControlMarcacion.Application.Comun;
+using ControlMarcacion.Domain.Catalogos;
 using Microsoft.EntityFrameworkCore;
 
 namespace ControlMarcacion.Infrastructure.Persistencia.Consultas;
@@ -131,8 +132,7 @@ internal sealed class ConsultaCatalogos(
 
     public async Task<IReadOnlyList<CuadrillaOpcionDto>> CuadrillasActivasAsync(
         CancellationToken cancelacion = default) =>
-        await contexto.Cuadrillas
-            .AsNoTracking()
+        await (await CuadrillasVisiblesAsync(cancelacion).ConfigureAwait(false))
             .Where(c => c.Activo)
             .OrderBy(c => c.Planta!.Nombre)
             .ThenBy(c => c.Nombre)
@@ -141,12 +141,18 @@ internal sealed class ConsultaCatalogos(
             .ConfigureAwait(false);
 
     public async Task<CuadrillaOpcionDto?> CuadrillaPorIdAsync(long id, CancellationToken cancelacion = default) =>
-        await contexto.Cuadrillas
-            .AsNoTracking()
+        await (await CuadrillasVisiblesAsync(cancelacion).ConfigureAwait(false))
             .Where(c => c.Id == id)
             .Select(c => new CuadrillaOpcionDto(c.Id, c.Codigo, c.Nombre, c.PlantaId, c.Planta!.Nombre, c.Activo))
             .FirstOrDefaultAsync(cancelacion)
             .ConfigureAwait(false);
+
+    private async Task<IQueryable<Cuadrilla>> CuadrillasVisiblesAsync(CancellationToken cancelacion)
+    {
+        var plantas = await alcance.PlantasVisiblesAsync(cancelacion).ConfigureAwait(false);
+        var consulta = contexto.Cuadrillas.AsNoTracking();
+        return plantas is null ? consulta : consulta.Where(c => plantas.Contains(c.PlantaId));
+    }
 
     public async Task<IReadOnlyList<EquipoOpcionDto>> EquiposActivosAsync(
         CancellationToken cancelacion = default)

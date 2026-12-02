@@ -1,4 +1,7 @@
+using ControlMarcacion.Domain.Catalogos;
 using ControlMarcacion.Domain.Justificaciones;
+using ControlMarcacion.Domain.Organizacion;
+using ControlMarcacion.Domain.Personal;
 using ControlMarcacion.Domain.Solicitudes;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -112,6 +115,37 @@ public sealed class SolicitudCambioTurnoConfiguracion : IEntityTypeConfiguration
             .WithMany()
             .HasForeignKey(s => s.TurnoSolicitadoId)
             .OnDelete(DeleteBehavior.Restrict);
+    }
+}
+
+public sealed class ExcepcionTurnoConfiguracion : IEntityTypeConfiguration<ExcepcionTurno>
+{
+    public void Configure(EntityTypeBuilder<ExcepcionTurno> builder)
+    {
+        builder.ToTable("ExcepcionTurno", tabla =>
+        {
+            tabla.HasCheckConstraint("CK_excepcion_turno_fechas", "fecha_fin >= fecha_inicio");
+            tabla.HasCheckConstraint("CK_excepcion_turno_estado_version", "estado IN (1, 2, 3) AND version >= 0");
+            tabla.HasCheckConstraint("CK_excepcion_turno_autorizacion",
+                "length(trim(autorizado_por_usuario)) > 0 AND length(trim(motivo_autorizacion)) > 0");
+            tabla.HasCheckConstraint("CK_excepcion_turno_reemplazo", "reemplaza_excepcion_id <> id");
+        });
+        // El estado de autorización decide vigencia y precedencia.
+        builder.Ignore(e => e.Activo);
+        builder.Property(e => e.Estado).HasConversion<int>();
+        builder.Property(e => e.Version).IsConcurrencyToken();
+        builder.Property(e => e.AutorizadoPorUsuario).HasMaxLength(60).IsRequired();
+        builder.Property(e => e.MotivoAutorizacion).HasMaxLength(500).IsRequired();
+        builder.HasIndex(e => e.SolicitudOrigenId).IsUnique();
+        builder.HasIndex(e => e.ReemplazaExcepcionId).IsUnique();
+        builder.HasIndex(e => new { e.TrabajadorId, e.FechaInicio, e.FechaFin }).HasFilter("estado = 1");
+
+        builder.HasOne<Trabajador>().WithMany().HasForeignKey(e => e.TrabajadorId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<PeriodoLaboral>().WithMany().HasForeignKey(e => e.PeriodoLaboralId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<Planta>().WithMany().HasForeignKey(e => e.PlantaId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<Turno>().WithMany().HasForeignKey(e => e.TurnoId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<SolicitudCambioTurno>().WithMany().HasForeignKey(e => e.SolicitudOrigenId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<ExcepcionTurno>().WithMany().HasForeignKey(e => e.ReemplazaExcepcionId).OnDelete(DeleteBehavior.Restrict);
     }
 }
 

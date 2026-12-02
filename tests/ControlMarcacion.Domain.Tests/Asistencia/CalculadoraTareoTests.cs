@@ -88,18 +88,19 @@ public class CalculadoraTareoTests
     [Fact]
     public void Reparte_la_jornada_en_ordinarias_y_extras_al_25_y_al_35()
     {
-        // R-P0-03.1: DIU regular 07:00–17:22; ordinario hasta el fin teórico.
-        // 07:00 a 21:00 = 840 - 60 refrigerio = 780 efectivos: 622 ordinarios + 158 extras.
-        // De esos 158: los primeros 120 al 25 %, los 38 restantes al 35 %.
+        // R-P0-03.1 corregida: DIU regular 07:00–17:22, refrigerio 60.
+        // 07:00 a 21:00 = 840 brutos − 60 refrigerio = 780 efectivos. El refrigerio escalar
+        // se resta del tramo ordinario (antesDelCorteEfectivo = 622 − 60 = 562), así que
+        // 562 ordinarios y 218 extras: 120 al 25 % y 98 al 35 %.
         var resultado = CalculadoraTareo.Calcular(Entrada(
             Miercoles, ConFin(TurnoDiurno(), 17, 22),
             new DateTime(2026, 7, 1, 7, 0, 0),
             new DateTime(2026, 7, 1, 21, 0, 0)));
 
-        resultado.MinutosOrdinarios.ShouldBe(622);
+        resultado.MinutosOrdinarios.ShouldBe(562);
         resultado.MinutosExtra25.ShouldBe(120);
-        resultado.MinutosExtra35.ShouldBe(38);
-        resultado.MinutosExtraTotales.ShouldBe(158);
+        resultado.MinutosExtra35.ShouldBe(98);
+        resultado.MinutosExtraTotales.ShouldBe(218);
     }
 
     [Fact]
@@ -202,15 +203,16 @@ public class CalculadoraTareoTests
     [Fact]
     public void Salir_despues_del_turno_si_genera_sobretiempo()
     {
-        // Caso real del 06/07: salida a las 22:06. Aquí 07:00 a 22:00 = 900 - 60 = 840.
-        // R-P0-03.1: DIU regular 07:00–17:22; 622 ordinarios, el resto es sobretiempo.
+        // Caso real del 06/07: salida a las 22:06. Aquí 07:00 a 22:00 = 900 brutos − 60
+        // refrigerio = 840 trabajados. R-P0-03.1 corregida: 562 ordinarios y 278 extras.
         var resultado = CalculadoraTareo.Calcular(Entrada(
             Miercoles, ConFin(TurnoDiurno(), 17, 22),
             new DateTime(2026, 7, 1, 7, 0, 0),
             new DateTime(2026, 7, 1, 22, 0, 0)));
 
         resultado.MinutosTrabajados.ShouldBe(840);
-        resultado.MinutosExtraTotales.ShouldBe(218);
+        resultado.MinutosOrdinarios.ShouldBe(562);
+        resultado.MinutosExtraTotales.ShouldBe(278);
     }
 
     // ------------------------------------------------------------------

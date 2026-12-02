@@ -1,118 +1,144 @@
 @model ControlMarcacion.Web.Models.ProgramacionMasivaSeleccionVm
 @{
     ViewData["Title"] = "Seleccionar trabajadores";
+    var turno = Model.Turno;
 }
 
-<div class="titulo-pagina">
-    <div>
-        <h1>Paso 2: Seleccionar trabajadores</h1>
-        <p class="texto-suave">
-            @Model.PlantaNombre — turno @Model.TurnoNombre — desde @Model.FechaEfectiva.ToString("dd/MM/yyyy")
-        </p>
-    </div>
-    <a class="boton boton-secundario" asp-action="Index">Cambiar alcance</a>
-</div>
-
-@if (TempData["Error"] is string error)
-{
-    <div class="alerta alerta-error">@error</div>
-}
-
-<div class="tarjeta">
-    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
-        <p>
-            <strong>@Model.Seleccionados.Count</strong> seleccionado(s) de @Model.TotalTrabajadores
-        </p>
-        <div style="display: flex; gap: 0.5rem;">
-            <form method="post" asp-action="SeleccionarTodos" style="display: inline;">
-                <input type="hidden" name="plantaId" value="@Model.PlantaId" />
-                <input type="hidden" name="turnoId" value="@Model.TurnoId" />
-                <input type="hidden" name="fechaEfectiva" value="@Model.FechaEfectiva.ToString("yyyy-MM-dd")" />
-                <button type="submit" class="boton boton-secundario">Seleccionar todos (@Model.TotalTrabajadores)</button>
-            </form>
-            <form method="post" asp-action="LimpiarSeleccion" style="display: inline;">
-                <input type="hidden" name="plantaId" value="@Model.PlantaId" />
-                <input type="hidden" name="turnoId" value="@Model.TurnoId" />
-                <input type="hidden" name="fechaEfectiva" value="@Model.FechaEfectiva.ToString("yyyy-MM-dd")" />
-                <button type="submit" class="boton boton-secundario">Limpiar seleccion</button>
-            </form>
+<div class="pmass-flujo" data-pmass-seleccion data-seleccionados="@Model.Seleccionados.Count">
+    <div class="titulo-pagina">
+        <div>
+            <h1>Seleccionar trabajadores</h1>
+            <p class="texto-suave">@Model.PlantaNombre · @Model.TurnoNombre · desde @Model.FechaEfectiva.ToString("dd/MM/yyyy")</p>
         </div>
+        <a class="boton boton-secundario" asp-action="Index">Cambiar alcance</a>
     </div>
 
-    <form method="post" asp-action="ActualizarSeleccion">
-        <input type="hidden" name="plantaId" value="@Model.PlantaId" />
-        <input type="hidden" name="turnoId" value="@Model.TurnoId" />
-        <input type="hidden" name="fechaEfectiva" value="@Model.FechaEfectiva.ToString("yyyy-MM-dd")" />
-        <input type="hidden" name="pagina" value="@Model.Pagina" />
-        <input type="hidden" name="seleccionarTodos" value="false" />
+    <ol class="pmass-pasos" aria-label="Progreso de la programación masiva">
+        <li class="pmass-paso pmass-paso-completo"><span class="pmass-paso-numero">✓</span><strong>Alcance</strong></li>
+        <li class="pmass-paso pmass-paso-activo" aria-current="step"><span class="pmass-paso-numero">2</span><strong>Selección de trabajadores</strong></li>
+        <li class="pmass-paso"><span class="pmass-paso-numero">3</span><strong>Revisión y confirmación</strong></li>
+    </ol>
 
-        <table class="tabla">
-            <thead>
-                <tr>
-                    <th style="width: 3rem;"></th>
-                    <th>Documento</th>
-                    <th>Apellidos y nombres</th>
-                    <th>Turno actual</th>
-                </tr>
-            </thead>
-            <tbody>
-                @foreach (var t in Model.Trabajadores)
-                {
-                    var seleccionado = Model.Seleccionados.Contains(t.Id);
-                    <tr>
-                        <td>
-                            @if (seleccionado)
-                            {
-                                <input type="hidden" name="agregar" value="@t.Id" />
-                                <input type="checkbox" checked
-                                       onchange="this.checked ? (this.previousElementSibling.name='agregar') : (this.previousElementSibling.name='quitar')" />
-                            }
-                            else
-                            {
-                                <input type="hidden" name="__skip" value="@t.Id" />
-                                <input type="checkbox"
-                                       onchange="this.checked ? (this.previousElementSibling.name='agregar') : (this.previousElementSibling.name='quitar')" />
-                            }
-                        </td>
-                        <td>@t.Documento</td>
-                        <td>@t.ApellidosNombres</td>
-                        <td>@(t.CuadrillaActual ?? t.TurnoActual ?? "Sin turno")</td>
-                    </tr>
-                }
-            </tbody>
-        </table>
-
-        <div class="acciones-formulario" style="margin-top: 1rem;">
-            <button type="submit" class="boton boton-secundario">Guardar seleccion de esta pagina</button>
-        </div>
-    </form>
-
-    @if (Model.TotalPaginas > 1)
+    @if (TempData["Error"] is string error)
     {
-        <nav class="paginacion" style="margin-top: 1rem;">
-            @for (var i = 1; i <= Model.TotalPaginas; i++)
-            {
-                <form method="post" asp-action="Seleccion" style="display: inline;">
+        <div class="aviso aviso-error" role="alert">@error</div>
+    }
+
+    <div class="aviso aviso-info">
+        <strong>Vigencia:</strong> el turno empezará a regir el @Model.FechaEfectiva.ToString("dd/MM/yyyy") y continuará hasta que otra programación lo reemplace.
+    </div>
+
+    @if (turno is not null)
+    {
+        var detalleRefrigerio = turno.HoraInicioRefrigerio is { } inicio && turno.HoraFinRefrigerio is { } fin
+            ? $" · {inicio:HH:mm}–{fin:HH:mm}"
+            : string.Empty;
+        <section class="pmass-turno-resumen" aria-label="Resumen del turno elegido">
+            <div class="pmass-turno-dato"><span>Horario</span><strong>@turno.HoraInicio.ToString("HH:mm")–@turno.HoraFin.ToString("HH:mm")@(turno.CruzaMedianoche ? " · día siguiente" : "")</strong></div>
+            <div class="pmass-turno-dato"><span>Refrigerio</span><strong>@turno.MinutosRefrigerio min@(detalleRefrigerio)</strong></div>
+            <div class="pmass-turno-dato"><span>Tolerancia de ingreso</span><strong>@turno.MinutosTolerancia min · hasta @turno.LimiteTolerancia.ToString("HH:mm")</strong></div>
+        </section>
+    }
+
+    <section class="tarjeta pmass-panel" aria-labelledby="titulo-seleccion">
+        <div class="pmass-cabecera-seleccion">
+            <div>
+                <h2 id="titulo-seleccion">Trabajadores de la unidad</h2>
+                <p class="pmass-contador" data-pmass-contador><strong>@Model.Seleccionados.Count</strong> seleccionado(s) de @Model.TotalTrabajadores</p>
+            </div>
+            <div class="pmass-acciones-en-linea">
+                <form method="post" asp-action="SeleccionarTodos">
+                    <input type="hidden" name="op" value="@Model.Operacion" />
                     <input type="hidden" name="plantaId" value="@Model.PlantaId" />
                     <input type="hidden" name="turnoId" value="@Model.TurnoId" />
                     <input type="hidden" name="fechaEfectiva" value="@Model.FechaEfectiva.ToString("yyyy-MM-dd")" />
-                    <input type="hidden" name="pagina" value="@i" />
-                    <button type="submit" class="boton @(i == Model.Pagina ? "boton-primario" : "boton-secundario")"
-                            style="min-width: 2.5rem;">@i</button>
+                    @if (Model.TotalTrabajadores == 0)
+                    {
+                        <button type="submit" class="boton boton-secundario" disabled>Seleccionar todos (0)</button>
+                    }
+                    else
+                    {
+                        <button type="submit" class="boton boton-secundario">Seleccionar todos (@Model.TotalTrabajadores)</button>
+                    }
                 </form>
-            }
-        </nav>
-    }
+                <form method="post" asp-action="LimpiarSeleccion">
+                    <input type="hidden" name="op" value="@Model.Operacion" />
+                    <input type="hidden" name="plantaId" value="@Model.PlantaId" />
+                    <input type="hidden" name="turnoId" value="@Model.TurnoId" />
+                    <input type="hidden" name="fechaEfectiva" value="@Model.FechaEfectiva.ToString("yyyy-MM-dd")" />
+                    <button type="submit" class="boton boton-secundario">Limpiar selección</button>
+                </form>
+            </div>
+        </div>
 
-    <div class="acciones-formulario" style="margin-top: 1.5rem;">
-        <form method="post" asp-action="Previsualizar">
+        <form method="post" asp-action="ActualizarSeleccion">
+            <input type="hidden" name="op" value="@Model.Operacion" />
             <input type="hidden" name="plantaId" value="@Model.PlantaId" />
             <input type="hidden" name="turnoId" value="@Model.TurnoId" />
             <input type="hidden" name="fechaEfectiva" value="@Model.FechaEfectiva.ToString("yyyy-MM-dd")" />
-            <button type="submit" class="boton boton-primario"
-                    @(Model.Seleccionados.Count == 0 ? "disabled" : "")>
-                Previsualizar (@Model.Seleccionados.Count)
-            </button>
+            <input type="hidden" name="paginaOrigen" value="@Model.Pagina" />
+            <input type="hidden" name="seleccionarTodos" value="false" />
+
+            @if (Model.Trabajadores.Count == 0)
+            {
+                <div class="pmass-estado-vacio" role="status">
+                    <strong>No hay trabajadores disponibles.</strong><br />
+                    No se encontraron trabajadores activos dentro de la unidad seleccionada.
+                </div>
+            }
+            else
+            {
+                <div class="pmass-tabla">
+                    <table class="tabla">
+                        <thead>
+                            <tr><th>Elegir</th><th>Documento</th><th>Apellidos y nombres</th><th>Turno actual</th></tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var trabajador in Model.Trabajadores)
+                            {
+                                var seleccionado = Model.Seleccionados.Contains(trabajador.Id);
+                                <tr class="pmass-fila-seleccionable">
+                                    <td>
+                                        <input type="hidden" name="idsPagina" value="@trabajador.Id" />
+                                        <input type="checkbox" name="agregar" value="@trabajador.Id" @(seleccionado ? "checked" : "")
+                                               data-pmass-trabajador data-inicial="@seleccionado.ToString().ToLowerInvariant()"
+                                               aria-label="Seleccionar @trabajador.ApellidosNombres" />
+                                    </td>
+                                    <td>@trabajador.Documento</td>
+                                    <td><strong>@trabajador.ApellidosNombres</strong></td>
+                                    <td>@(trabajador.CuadrillaActual ?? trabajador.TurnoActual ?? "Sin turno")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+
+                <div class="acciones-formulario pmass-acciones-formulario">
+                    <button type="submit" name="pagina" value="@Model.Pagina" class="boton boton-secundario">Guardar selección de esta página</button>
+                </div>
+            }
+
+            @if (Model.TotalPaginas > 1)
+            {
+                <nav class="paginacion pmass-acciones-formulario" aria-label="Páginas de trabajadores">
+                    @for (var i = 1; i <= Model.TotalPaginas; i++)
+                    {
+                        <button type="submit" name="pagina" value="@i"
+                                aria-current="@(i == Model.Pagina ? "page" : null)"
+                                class="boton @(i == Model.Pagina ? "boton-primario" : "boton-secundario")">@i</button>
+                    }
+                </nav>
+            }
+
+            <div class="acciones-formulario pmass-acciones-formulario">
+                <button type="submit" formaction="@Url.Action("Previsualizar")" class="boton boton-primario">
+                    Revisar selección (<span data-pmass-contador-boton>@Model.Seleccionados.Count</span>)
+                </button>
+            </div>
         </form>
-    </div>
+    </section>
 </div>
+
+@section Scripts {
+    <script src="~/js/programacion-masiva.js" asp-append-version="true"></script>
+}

@@ -36,8 +36,10 @@ public sealed class ServicioTrabajadores(
     /// <summary>Búsqueda en vivo para el panel flotante. Ver <see cref="IConsultaTrabajadores.BuscarRapidoAsync"/>.</summary>
     public Task<IReadOnlyList<TrabajadorBusquedaRapidaDto>> BuscarRapidoAsync(
         string? texto,
+        long? plantaId = null,
+        DateOnly? fecha = null,
         CancellationToken cancelacion = default) =>
-        consulta.BuscarRapidoAsync(texto, cancelacion);
+        consulta.BuscarRapidoAsync(texto, plantaId, fecha, cancelacion);
 
     public async Task<TrabajadorDetalleDto> ObtenerAsync(long id, CancellationToken cancelacion = default)
     {
@@ -75,11 +77,11 @@ public sealed class ServicioTrabajadores(
 
     /// <summary>Ver <see cref="IConsultaTrabajadores.CandidatosParaCuadrillaAsync"/>.</summary>
     public Task<IReadOnlyList<CandidatoCuadrillaDto>> CandidatosParaCuadrillaAsync(
-        long cuadrillaId,
+        long? cuadrillaId,
         long plantaId,
         DateOnly fecha,
         CancellationToken cancelacion = default) =>
-        consulta.CandidatosParaCuadrillaAsync(cuadrillaId, plantaId, fecha, cancelacion);
+        consulta.CandidatosParaCuadrillaAsync(cuadrillaId ?? 0, plantaId, fecha, cancelacion);
 
     /// <summary>
     /// Suma varios trabajadores a una cuadrilla desde una fecha, de una vez.
@@ -88,8 +90,8 @@ public sealed class ServicioTrabajadores(
     /// <para>
     /// Es exactamente lo que hace elegir la cuadrilla con «Turno rige desde» en la ficha de
     /// cada uno (<see cref="ReasignarTurno"/>), con las mismas reglas: la fecha no puede ser
-    /// anterior al ingreso ni caer en un periodo cerrado, y solo mueve la frontera con la
-    /// asignación anterior.
+    /// anterior al ingreso ni caer en un periodo cerrado, y una corrección conserva las
+    /// asignaciones posteriores.
     /// </para>
     /// <para>
     /// Es <b>todo o nada</b>: si una persona no puede sumarse, no se suma nadie y el mensaje
@@ -98,12 +100,23 @@ public sealed class ServicioTrabajadores(
     /// </para>
     /// </remarks>
     /// <returns>Cuántas personas cambiaron de asignación; las que ya la tenían no cuentan.</returns>
-    public async Task<int> AsignarCuadrillaAsync(
+    public Task<int> AsignarCuadrillaAsync(
+        AsignarCuadrillaRequest solicitud,
+        string usuario,
+        CancellationToken cancelacion = default) =>
+        repositorio.EjecutarCambioLaboralAsync(
+            () => AsignarCuadrillaInternoAsync(solicitud, usuario, cancelacion), cancelacion);
+
+    private async Task<int> AsignarCuadrillaInternoAsync(
         AsignarCuadrillaRequest solicitud,
         string usuario,
         CancellationToken cancelacion = default)
     {
         ArgumentNullException.ThrowIfNull(solicitud);
+
+        var cuadrilla = await catalogos.CuadrillaPorIdAsync(solicitud.CuadrillaId, cancelacion).ConfigureAwait(false)
+            ?? throw new RecursoNoEncontradoException("la cuadrilla", solicitud.CuadrillaId);
+        await GarantizarAccesoCuadrillaAsync(cuadrilla, cancelacion).ConfigureAwait(false);
 
         if (solicitud.Desde is not { } desde)
         {
@@ -115,27 +128,35 @@ public sealed class ServicioTrabajadores(
             throw new ReglaNegocioException("Marque al menos un trabajador para sumar a la cuadrilla.");
         }
 
-        var cuadrilla = await catalogos.CuadrillaPorIdAsync(solicitud.CuadrillaId, cancelacion).ConfigureAwait(false)
-            ?? throw new RecursoNoEncontradoException("la cuadrilla", solicitud.CuadrillaId);
-
         var trabajadorIds = solicitud.TrabajadorIds.Distinct().ToList();
         var contextosLaborales = await consulta
             .ContextosLaboralesEnFechaAsync(trabajadorIds, desde, cancelacion)
             .ConfigureAwait(false);
 
-        var cambiados = 0;
-        TramoAfectado? afectado = null;
-
+        var trabajadores = new List<(Trabajador Trabajador, ContextoLaboralFechaDto? Laboral)>();
         foreach (var id in trabajadorIds)
         {
             var trabajador = await repositorio.ObtenerPorIdAsync(id, cancelacion).ConfigureAwait(false)
                 ?? throw new RecursoNoEncontradoException("el trabajador", id);
 
+            contextosLaborales.TryGetValue(id, out var laboral);
+            await GarantizarAccesoTrabajadorAsync(laboral?.PlantaId ?? trabajador.PlantaId, id, cancelacion)
+                .ConfigureAwait(false);
+            await GarantizarAccesoCuadrillasOrigenAsync(
+                    trabajador.AsignacionesTurno.Where(a => a.EstaVigenteEn(desde)), cancelacion)
+                .ConfigureAwait(false);
+            trabajadores.Add((trabajador, laboral));
+        }
+
+        var cambiados = 0;
+        var afectados = new List<TramoAfectado>();
+        foreach (var (trabajador, laboral) in trabajadores)
+        {
             var nombre = $"{trabajador.ApellidoPaterno} {trabajador.ApellidoMaterno}, {trabajador.Nombres}";
 
             try
             {
-                if (!contextosLaborales.TryGetValue(id, out var laboral))
+                if (laboral is null)
                 {
                     throw new ReglaNegocioException(
                         $"no tenía un vínculo laboral vigente el {desde:dd/MM/yyyy}.");
@@ -147,24 +168,17 @@ public sealed class ServicioTrabajadores(
                         $"no tenía una unidad laboral definida el {desde:dd/MM/yyyy}.");
                 }
 
-                await GarantizarAccesoTrabajadorAsync(plantaHistorica, id, cancelacion).ConfigureAwait(false);
                 await GarantizarCuadrillaDeLaPlantaAsync(cuadrilla.Id, plantaHistorica, cancelacion)
                     .ConfigureAwait(false);
 
                 var tramo = ReasignarCuadrillaEnVinculo(
-                    trabajador, cuadrilla.Id, desde, laboral.FechaCese, usuario);
+                    trabajador, cuadrilla.Id, desde, MenorFin(laboral.FechaCese, laboral.FinPlanta), usuario);
                 ValidadorVigencias.GarantizarLineaDeTiempoSana(trabajador.AsignacionesTurno, "turno");
 
                 if (tramo is not null)
                 {
                     cambiados++;
-                    afectado = afectado is null
-                        ? tramo
-                        : new TramoAfectado(
-                            tramo.Desde < afectado.Desde ? tramo.Desde : afectado.Desde,
-                            tramo.Hasta is null || afectado.Hasta is null
-                                ? null
-                                : tramo.Hasta > afectado.Hasta ? tramo.Hasta : afectado.Hasta);
+                    afectados.Add(tramo);
                     repositorio.Actualizar(trabajador);
                 }
             }
@@ -175,10 +189,41 @@ public sealed class ServicioTrabajadores(
             }
         }
 
-        await GarantizarPeriodosAbiertosAsync(afectado, cancelacion).ConfigureAwait(false);
-        await repositorio.GuardarCambiosAsync(cancelacion).ConfigureAwait(false);
+        await GarantizarPeriodosAbiertosAsync(afectados, cancelacion).ConfigureAwait(false);
+        if (cambiados > 0)
+        {
+            await repositorio.GuardarCambiosAsync(cancelacion).ConfigureAwait(false);
+        }
 
         return cambiados;
+    }
+
+    private async Task GarantizarAccesoCuadrillaAsync(
+        CuadrillaOpcionDto cuadrilla,
+        CancellationToken cancelacion)
+    {
+        if (!await alcance.PuedeVerPlantaAsync(cuadrilla.PlantaId, cancelacion).ConfigureAwait(false))
+        {
+            throw new RecursoNoEncontradoException("la cuadrilla", cuadrilla.Id);
+        }
+    }
+
+    private async Task GarantizarAccesoCuadrillasOrigenAsync(
+        IEnumerable<AsignacionTurno> asignaciones,
+        CancellationToken cancelacion)
+    {
+        if (await alcance.PlantasVisiblesAsync(cancelacion).ConfigureAwait(false) is null)
+        {
+            return;
+        }
+
+        var origenes = asignaciones.Where(a => a.CuadrillaId.HasValue).Select(a => a.CuadrillaId!.Value).Distinct();
+        foreach (var id in origenes)
+        {
+            var cuadrilla = await catalogos.CuadrillaPorIdAsync(id, cancelacion).ConfigureAwait(false)
+                ?? throw new RecursoNoEncontradoException("la cuadrilla", id);
+            await GarantizarAccesoCuadrillaAsync(cuadrilla, cancelacion).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -200,6 +245,8 @@ public sealed class ServicioTrabajadores(
             throw new ReglaNegocioException("La cuadrilla indicada no existe o está dada de baja.");
         }
 
+        await GarantizarAccesoCuadrillaAsync(cuadrilla, cancelacion).ConfigureAwait(false);
+
         if (cuadrilla.PlantaId != plantaId)
         {
             throw new ReglaNegocioException(
@@ -208,7 +255,13 @@ public sealed class ServicioTrabajadores(
         }
     }
 
-    public async Task<long> CrearAsync(
+    public Task<long> CrearAsync(
+        GuardarTrabajadorRequest solicitud,
+        string usuario,
+        CancellationToken cancelacion = default) =>
+        repositorio.EjecutarCambioLaboralAsync(() => CrearInternoAsync(solicitud, usuario, cancelacion), cancelacion);
+
+    private async Task<long> CrearInternoAsync(
         GuardarTrabajadorRequest solicitud,
         string usuario,
         CancellationToken cancelacion = default)
@@ -247,9 +300,6 @@ public sealed class ServicioTrabajadores(
             CreadoPor = usuario
         };
 
-        var turnoAfecta = AplicarAsignaciones(trabajador, solicitud, equipoAsignado, usuario);
-        await GarantizarPeriodosAbiertosAsync(turnoAfecta, cancelacion).ConfigureAwait(false);
-
         // El área también tiene vigencia por fecha: la primera rige desde el ingreso.
         SincronizarAreaVigente(trabajador, solicitud.AreaId, solicitud.FechaIngreso, usuario);
 
@@ -257,6 +307,10 @@ public sealed class ServicioTrabajadores(
         // cese, los trabajadores que nunca cesan no tendrían historial y la pantalla
         // mostraría un padrón a medias.
         trabajador.AbrirVinculo(usuario);
+
+        var turnoAfecta = await AplicarAsignacionesAsync(trabajador, solicitud, equipoAsignado, usuario, cancelacion)
+            .ConfigureAwait(false);
+        await GarantizarPeriodosAbiertosAsync(turnoAfecta, cancelacion).ConfigureAwait(false);
 
         // Un alta puede nacer ya cesada —la carga masiva de personal histórico lo hace—, y
         // en ese caso las asignaciones que se acaban de crear tienen que cerrarse en la
@@ -270,7 +324,13 @@ public sealed class ServicioTrabajadores(
         return trabajador.Id;
     }
 
-    public async Task ActualizarAsync(
+    public Task ActualizarAsync(
+        GuardarTrabajadorRequest solicitud,
+        string usuario,
+        CancellationToken cancelacion = default) =>
+        EjecutarCambioAsync(() => ActualizarInternoAsync(solicitud, usuario, cancelacion), cancelacion);
+
+    private async Task ActualizarInternoAsync(
         GuardarTrabajadorRequest solicitud,
         string usuario,
         CancellationToken cancelacion = default)
@@ -320,13 +380,36 @@ public sealed class ServicioTrabajadores(
         // materializa más abajo con la planta solicitada; una persona cesada conserva su
         // historia cerrada y solo actualiza la proyección previa a un eventual reingreso.
         var vinculoAbierto = trabajador.PeriodosLaborales.SingleOrDefault(p => p.EstaAbierto);
+        var membresias = trabajador.AsignacionesTurno.Where(a => a.CuadrillaId.HasValue).ToList();
+        if (vinculoAbierto is null && trabajador.FechaCese is null
+            && trabajador.PlantaId != solicitud.PlantaId && membresias.Count > 0)
+        {
+            throw new ReglaNegocioException(
+                "La ficha tiene membresías sin vínculo laboral abierto. Regularice el historial antes de trasladar.");
+        }
+
+        if (vinculoAbierto is not null && solicitud.FechaIngreso > vinculoAbierto.FechaIngreso
+            && membresias.Any(a => a.FechaInicio < solicitud.FechaIngreso
+                && (a.FechaFin is null || a.FechaFin >= vinculoAbierto.FechaIngreso)))
+        {
+            throw new ReglaNegocioException(
+                "La nueva fecha de ingreso dejaría una membresía fuera del vínculo. Regularice su vigencia primero.");
+        }
+
+        DateOnly? trasladoDesde = null;
         if (trabajador.PlantaId != solicitud.PlantaId
             && trabajador.FechaCese is null
             && vinculoAbierto is not null)
         {
             var hoy = DateOnly.FromDateTime(DateTime.Now);
             var desde = hoy < vinculoAbierto.FechaIngreso ? vinculoAbierto.FechaIngreso : hoy;
+            await GarantizarPeriodosAbiertosAsync(new TramoAfectado(desde, vinculoAbierto.FechaCese), cancelacion)
+                .ConfigureAwait(false);
+            await GarantizarAccesoCuadrillasOrigenAsync(
+                    trabajador.AsignacionesTurno.Where(a => a.FechaFin is null || a.FechaFin >= desde), cancelacion)
+                .ConfigureAwait(false);
             trabajador.CambiarPlanta(solicitud.PlantaId, desde, usuario);
+            trasladoDesde = desde;
         }
         else
         {
@@ -360,7 +443,14 @@ public sealed class ServicioTrabajadores(
         trabajador.ModificadoPor = usuario;
 
         SincronizarVinculoAbierto(trabajador, usuario);
-        var turnoAfecta = AplicarAsignaciones(trabajador, solicitud, equipoAsignado, usuario);
+        var turnoAfecta = await AplicarAsignacionesAsync(trabajador, solicitud, equipoAsignado, usuario, cancelacion)
+            .ConfigureAwait(false);
+        if (trasladoDesde is { } desdePlanta)
+        {
+            await CerrarMembresiasDeOtraPlantaAsync(trabajador, solicitud.PlantaId, desdePlanta, usuario, cancelacion)
+                .ConfigureAwait(false);
+        }
+
         await GarantizarPeriodosAbiertosAsync(turnoAfecta, cancelacion).ConfigureAwait(false);
         trabajador.ValidarPeriodosLaborales();
 
@@ -377,7 +467,13 @@ public sealed class ServicioTrabajadores(
     /// único hecho que habilita cambiar al trabajador de razón social: ver
     /// <see cref="Trabajador.CambiarEmpresa"/>.
     /// </remarks>
-    public async Task DarDeBajaAsync(
+    public Task DarDeBajaAsync(
+        BajaTrabajadorRequest solicitud,
+        string usuario,
+        CancellationToken cancelacion = default) =>
+        EjecutarCambioAsync(() => DarDeBajaInternoAsync(solicitud, usuario, cancelacion), cancelacion);
+
+    private async Task DarDeBajaInternoAsync(
         BajaTrabajadorRequest solicitud,
         string usuario,
         CancellationToken cancelacion = default)
@@ -401,7 +497,19 @@ public sealed class ServicioTrabajadores(
         await GarantizarAccesoTrabajadorAsync(trabajador.PlantaId, solicitud.TrabajadorId, cancelacion)
             .ConfigureAwait(false);
 
-        trabajador.DarDeBaja(solicitud.FechaCese, motivo, solicitud.Observacion, usuario);
+        var cese = solicitud.FechaCese;
+        var membresias = trabajador.AsignacionesTurno
+            .Where(a => a.CuadrillaId.HasValue && (a.FechaFin is null || a.FechaFin > cese)).ToList();
+        await GarantizarAccesoCuadrillasOrigenAsync(membresias, cancelacion).ConfigureAwait(false);
+        if (cese < DateOnly.MaxValue && membresias.Count > 0)
+        {
+            await GarantizarPeriodosAbiertosAsync(
+                    membresias.Select(a => new TramoAfectado(a.FechaInicio > cese ? a.FechaInicio : cese.AddDays(1), a.FechaFin)),
+                    cancelacion)
+                .ConfigureAwait(false);
+        }
+
+        trabajador.DarDeBaja(cese, motivo, solicitud.Observacion, usuario);
         trabajador.ValidarPeriodosLaborales();
 
         repositorio.Actualizar(trabajador);
@@ -416,7 +524,13 @@ public sealed class ServicioTrabajadores(
     /// solo aplica alcance, valida los catálogos elegidos y persiste el agregado completo
     /// en un único <c>SaveChanges</c>.
     /// </remarks>
-    public async Task ReingresarAsync(
+    public Task ReingresarAsync(
+        ReingresarTrabajadorRequest solicitud,
+        string usuario,
+        CancellationToken cancelacion = default) =>
+        EjecutarCambioAsync(() => ReingresarInternoAsync(solicitud, usuario, cancelacion), cancelacion);
+
+    private async Task ReingresarInternoAsync(
         ReingresarTrabajadorRequest solicitud,
         string usuario,
         CancellationToken cancelacion = default)
@@ -457,6 +571,14 @@ public sealed class ServicioTrabajadores(
         {
             throw new ReglaNegocioException(
                 "La unidad indicada no pertenece a la empresa seleccionada.");
+        }
+
+        var ultimoCese = trabajador.PeriodosLaborales.Max(p => p.FechaCese);
+        if (ultimoCese is { } finAnterior && trabajador.AsignacionesTurno.Any(a =>
+                a.CuadrillaId.HasValue && (a.FechaFin is null || a.FechaFin > finAnterior)))
+        {
+            throw new ReglaNegocioException(
+                "Hay membresías posteriores al cese anterior. Regularice esas vigencias antes de reingresar.");
         }
 
         trabajador.Reingresar(
@@ -521,10 +643,12 @@ public sealed class ServicioTrabajadores(
                 $"de ingreso ({solicitud.FechaIngreso:dd/MM/yyyy}).");
         }
 
-        if (solicitud.CuadrillaId is { } cuadrillaId)
+        if (existente is not null && (solicitud.TurnoId.HasValue || solicitud.CuadrillaId.HasValue))
         {
-            await GarantizarCuadrillaDeLaPlantaAsync(cuadrillaId, solicitud.PlantaId, cancelacion)
-                .ConfigureAwait(false);
+            var origenes = solicitud.TurnoVigenteDesde is { } fecha
+                ? existente.AsignacionesTurno.Where(a => a.EstaVigenteEn(fecha))
+                : existente.AsignacionesTurno.Where(a => a.FechaFin is null).Take(1);
+            await GarantizarAccesoCuadrillasOrigenAsync(origenes, cancelacion).ConfigureAwait(false);
         }
 
         var documento = solicitud.NumeroDocumento.Trim();
@@ -594,16 +718,8 @@ public sealed class ServicioTrabajadores(
         if (faltaEnCatalogo)
         {
             await marcadores
-                .GuardarAsync(
-                    new GuardarMarcadorRequest
-                    {
-                        Codigo = idMarcador,
-                        EquipoId = equipoId,
-                        Descripcion = "Registrado desde la ficha del trabajador",
-                        Activo = true
-                    },
-                    usuario,
-                    cancelacion)
+                .AsegurarRegistradoAsync(
+                    equipoId, idMarcador, "Registrado desde la ficha del trabajador", usuario, cancelacion)
                 .ConfigureAwait(false);
         }
 
@@ -904,11 +1020,12 @@ public sealed class ServicioTrabajadores(
         });
     }
 
-    private static TramoAfectado? AplicarAsignaciones(
+    private async Task<TramoAfectado?> AplicarAsignacionesAsync(
         Trabajador trabajador,
         GuardarTrabajadorRequest solicitud,
         long? equipoId,
-        string usuario)
+        string usuario,
+        CancellationToken cancelacion)
     {
         var hoy = DateOnly.FromDateTime(DateTime.Now);
 
@@ -930,15 +1047,39 @@ public sealed class ServicioTrabajadores(
         var cuadrillaId = solicitud.CuadrillaId;
         var turnoId = cuadrillaId is null ? solicitud.TurnoId : null;
 
-        if (turnoId is not null || cuadrillaId is not null)
+        if (cuadrillaId is { } grupo)
         {
-            if (solicitud.TurnoVigenteDesde is { } turnoDesde)
+            var desde = solicitud.TurnoVigenteDesde ?? InicioAsignacionCuadrilla(trabajador, hoy);
+            var vinculo = trabajador.ObtenerPeriodoVigente(desde);
+            var planta = vinculo?.AsignacionesPlanta.SingleOrDefault(p => p.EstaVigenteEn(desde));
+            if (planta is null)
+            {
+                throw new ReglaNegocioException("El trabajador no tiene una unidad laboral en la fecha efectiva.");
+            }
+
+            await GarantizarAccesoTrabajadorAsync(planta.PlantaId, trabajador.Id, cancelacion).ConfigureAwait(false);
+            await GarantizarCuadrillaDeLaPlantaAsync(grupo, planta.PlantaId, cancelacion).ConfigureAwait(false);
+            await GarantizarAccesoCuadrillasOrigenAsync(
+                    trabajador.AsignacionesTurno.Where(a => a.EstaVigenteEn(desde)), cancelacion)
+                .ConfigureAwait(false);
+            turnoAfecta = ReasignarCuadrillaEnVinculo(
+                trabajador, grupo, desde, MenorFin(vinculo!.FechaCese, planta.FechaFin), usuario);
+        }
+        else if (turnoId is not null)
+        {
+            var desde = solicitud.TurnoVigenteDesde;
+            if (desde is null && trabajador.AsignacionesTurno.Any(a => a.FechaFin is null && a.CuadrillaId.HasValue))
+            {
+                desde = InicioAsignacionCuadrilla(trabajador, hoy);
+            }
+
+            if (desde is { } turnoDesde)
             {
                 turnoAfecta = ReasignarTurno(trabajador, turnoId, cuadrillaId, turnoDesde, usuario);
             }
             else
             {
-                Reasignar(
+                var inicioCambio = Reasignar(
                     trabajador,
                     trabajador.AsignacionesTurno,
                     a => a.Asigna(turnoId, cuadrillaId),
@@ -950,6 +1091,42 @@ public sealed class ServicioTrabajadores(
                     desde => new AsignacionTurno { TurnoId = turnoId, CuadrillaId = cuadrillaId, FechaInicio = desde },
                     hoy,
                     usuario);
+                if (inicioCambio is { } inicio)
+                {
+                    turnoAfecta = new TramoAfectado(inicio, null);
+                }
+            }
+        }
+
+        var tramoSolicitado = turnoAfecta ?? (turnoId is not null && solicitud.TurnoVigenteDesde is { } dia
+            ? new TramoAfectado(dia, dia) : null);
+        if (trabajador.Id != 0 && tramoSolicitado is { } tramo)
+        {
+            var visibles = await alcance.PlantasVisiblesAsync(cancelacion).ConfigureAwait(false);
+            var plantas = trabajador.PeriodosLaborales
+                .Where(p => p.FechaIngreso <= (tramo.Hasta ?? DateOnly.MaxValue)
+                    && (p.FechaCese is null || p.FechaCese >= tramo.Desde))
+                .SelectMany(p => p.AsignacionesPlanta)
+                .Where(p => p.FechaInicio <= (tramo.Hasta ?? DateOnly.MaxValue)
+                    && (p.FechaFin is null || p.FechaFin >= tramo.Desde)).ToList();
+            if (visibles is not null && plantas.Any(p => !visibles.Contains(p.PlantaId)))
+            {
+                throw new ReglaNegocioException("El cambio de turno alcanza fechas fuera de su unidad autorizada.");
+            }
+
+            if (await repositorio.HayExcepcionTurnoAutorizadaAsync(
+                    trabajador.Id, tramo.Desde, tramo.Hasta, turnoAfecta is null ? turnoId : null, cancelacion)
+                .ConfigureAwait(false))
+            {
+                throw new ReglaNegocioException(
+                    "El cambio alcanza una excepción de turno autorizada. Use la operación específica de sustitución de excepciones.");
+            }
+
+            if (turnoAfecta is not null)
+            {
+                await repositorio.ProtegerContinuidadExcepcionesAsync(
+                    trabajador.Id, tramo.Desde, tramo.Hasta, turnoId, cuadrillaId, visibles, cancelacion)
+                    .ConfigureAwait(false);
             }
         }
 
@@ -982,6 +1159,57 @@ public sealed class ServicioTrabajadores(
     /// </summary>
     private sealed record TramoAfectado(DateOnly Desde, DateOnly? Hasta);
 
+    private Task<bool> EjecutarCambioAsync(Func<Task> operacion, CancellationToken cancelacion) =>
+        repositorio.EjecutarCambioLaboralAsync(async () =>
+        {
+            await operacion().ConfigureAwait(false);
+            return true;
+        }, cancelacion);
+
+    private static DateOnly InicioAsignacionCuadrilla(Trabajador trabajador, DateOnly hoy)
+    {
+        var abierta = trabajador.AsignacionesTurno.SingleOrDefault(a => a.FechaFin is null);
+        if (abierta is not null)
+        {
+            return abierta.FechaInicio > hoy ? abierta.FechaInicio : hoy.AddDays(1);
+        }
+
+        return trabajador.AsignacionesTurno.Count == 0 || trabajador.FechaIngreso > hoy ? trabajador.FechaIngreso : hoy;
+    }
+
+    private static DateOnly? MenorFin(DateOnly? primero, DateOnly? segundo) =>
+        primero is null || segundo < primero ? segundo : primero;
+
+    private async Task CerrarMembresiasDeOtraPlantaAsync(
+        Trabajador trabajador,
+        long nuevaPlantaId,
+        DateOnly desde,
+        string usuario,
+        CancellationToken cancelacion)
+    {
+        foreach (var asignacion in trabajador.AsignacionesTurno.Where(a =>
+                     a.CuadrillaId.HasValue && (a.FechaFin is null || a.FechaFin >= desde)))
+        {
+            var cuadrilla = await catalogos.CuadrillaPorIdAsync(asignacion.CuadrillaId!.Value, cancelacion)
+                .ConfigureAwait(false)
+                ?? throw new RecursoNoEncontradoException("la cuadrilla", asignacion.CuadrillaId.Value);
+            if (cuadrilla.PlantaId == nuevaPlantaId)
+            {
+                continue;
+            }
+
+            if (asignacion.FechaInicio >= desde)
+            {
+                throw new ReglaNegocioException(
+                    $"Hay una membresía incompatible desde el {asignacion.FechaInicio:dd/MM/yyyy}. " +
+                    "Reasigne ese tramo en la ficha antes de trasladar al trabajador.");
+            }
+
+            asignacion.FechaFin = desde.AddDays(-1);
+            asignacion.ModificadoPor = usuario;
+        }
+    }
+
     /// <summary>
     /// Asigna una cuadrilla dentro del vínculo que contiene la fecha efectiva, sin tocar una
     /// asignación de un reingreso posterior. El tramo nuevo conserva el final que ya tenía la
@@ -991,51 +1219,72 @@ public sealed class ServicioTrabajadores(
         Trabajador trabajador,
         long cuadrillaId,
         DateOnly desde,
-        DateOnly? finVinculo,
+        DateOnly? finMembresia,
         string usuario)
     {
         var asignaciones = trabajador.AsignacionesTurno;
-        var aplicable = asignaciones.SingleOrDefault(a =>
-            a.FechaInicio <= desde && (a.FechaFin is null || a.FechaFin >= desde));
+        ValidadorVigencias.GarantizarLineaDeTiempoSana(asignaciones, "turno");
+        var aplicable = asignaciones.SingleOrDefault(a => a.EstaVigenteEn(desde));
 
         if (aplicable is not null)
         {
+            var finOriginal = aplicable.FechaFin;
+            var fin = MenorFin(finOriginal, finMembresia);
+            var hayCola = fin is { } ultimoDia && ultimoDia < DateOnly.MaxValue && fin != finOriginal;
             if (aplicable.Asigna(null, cuadrillaId))
             {
-                return null;
+                if (!hayCola)
+                {
+                    return null;
+                }
+
+                aplicable.FechaFin = fin;
+                aplicable.ModificadoPor = usuario;
+                return new TramoAfectado(fin!.Value.AddDays(1), finOriginal);
             }
 
-            var finOriginal = aplicable.FechaFin;
+            if (aplicable.TurnoId.HasValue && aplicable.FechaInicio == aplicable.FechaFin)
+            {
+                throw new ReglaNegocioException("Hay una asignación individual de un día. Elija otra fecha para la cuadrilla.");
+            }
+
+            // Una asignación fija puede continuar después del límite laboral de la
+            // membresía. Una cuadrilla de la planta anterior no se arrastra al otro lado.
+            var turnoOriginal = aplicable.TurnoId;
+            if (hayCola && turnoOriginal.HasValue)
+            {
+                asignaciones.Add(new AsignacionTurno
+                {
+                    TurnoId = turnoOriginal, FechaInicio = fin!.Value.AddDays(1),
+                    FechaFin = finOriginal, CreadoPor = usuario
+                });
+            }
+
             if (aplicable.FechaInicio == desde)
             {
                 aplicable.TurnoId = null;
                 aplicable.CuadrillaId = cuadrillaId;
+                aplicable.FechaFin = fin;
                 aplicable.ModificadoPor = usuario;
-                return new TramoAfectado(desde, finOriginal);
+            }
+            else
+            {
+                aplicable.FechaFin = desde.AddDays(-1);
+                aplicable.ModificadoPor = usuario;
+                asignaciones.Add(new AsignacionTurno
+                {
+                    CuadrillaId = cuadrillaId, FechaInicio = desde, FechaFin = fin, CreadoPor = usuario
+                });
             }
 
-            aplicable.FechaFin = desde.AddDays(-1);
-            aplicable.ModificadoPor = usuario;
-            asignaciones.Add(new AsignacionTurno
-            {
-                CuadrillaId = cuadrillaId,
-                FechaInicio = desde,
-                FechaFin = finOriginal,
-                CreadoPor = usuario
-            });
-            return new TramoAfectado(desde, finOriginal);
+            return new TramoAfectado(desde, turnoOriginal.HasValue ? fin : finOriginal);
         }
 
         var siguiente = asignaciones
             .Where(a => a.FechaInicio > desde)
             .OrderBy(a => a.FechaInicio)
             .FirstOrDefault();
-        var hasta = finVinculo;
-        if (siguiente is not null)
-        {
-            var antesDeSiguiente = siguiente.FechaInicio.AddDays(-1);
-            hasta = hasta is null || antesDeSiguiente < hasta ? antesDeSiguiente : hasta;
-        }
+        var hasta = MenorFin(finMembresia, siguiente?.FechaInicio.AddDays(-1));
 
         asignaciones.Add(new AsignacionTurno
         {
@@ -1053,28 +1302,27 @@ public sealed class ServicioTrabajadores(
     /// </summary>
     /// <remarks>
     /// <para>
-    /// La fecha dice <b>desde cuándo rige el turno elegido</b>, y el resultado es siempre el
-    /// mismo: desde esa fecha, ese turno. Según dónde caiga respecto del inicio de la
-    /// asignación vigente:
+    /// La regla de intervalos es la misma de la programación masiva
+    /// (<see cref="LineaDeTiempoTurno"/>), y la decisión de negocio también: <b>una corrección
+    /// conserva las asignaciones posteriores</b>. «Desde esa fecha, ese turno» vale para el
+    /// tramo que cubre la fecha —hasta donde terminaba—, nunca para lo que ya estaba
+    /// programado después. Según dónde caiga la fecha:
     /// </para>
     /// <list type="bullet">
-    /// <item><b>Posterior, con otro turno</b>: es la rotación. La vigente se cierra el día
-    /// previo y el nuevo turno rige desde la fecha.</item>
-    /// <item><b>Igual, con otro turno</b>: el turno vigente estaba mal desde que empezó; se
-    /// corrige en sitio y la auditoría guarda el anterior.</item>
-    /// <item><b>Anterior</b>: la rotación ocurrió antes de lo anotado —la cuadrilla rotó un
-    /// día antes—, o el turno vigente estaba mal y el correcto empezó antes. La vigente
-    /// empieza en la fecha, con el turno elegido, y la anterior se acorta hasta el día
-    /// previo.</item>
-    /// <item><b>Posterior, con el mismo turno</b>: la rotación ocurrió después de lo
-    /// anotado. La vigente empieza en la fecha y la anterior se alarga hasta el día previo,
-    /// así los días entre medio siguen con el turno que tenían.</item>
+    /// <item><b>Dentro de una asignación con otro turno</b> (la vigente o una anterior): se
+    /// parte en dos; el primer tramo termina el día previo y el segundo conserva el fin que
+    /// tenía. Es la rotación cuando cae dentro de la vigente.</item>
+    /// <item><b>En el inicio de una asignación con otro turno</b>: corrección en sitio, y la
+    /// auditoría guarda el valor anterior.</item>
+    /// <item><b>Con el mismo turno que ya rige ese día</b>: no cambia nada. Antes alargaba la
+    /// asignación anterior para «retrasar» la rotación; hoy ese día ya tiene el turno pedido.</item>
+    /// <item><b>En un hueco anterior a una asignación futura</b>: se llena solo hasta el día
+    /// previo a esa, que no se toca.</item>
     /// </list>
     /// <para>
-    /// Solo se mueve la frontera con la asignación <b>inmediatamente anterior</b>. Si la
-    /// fecha se la comiera entera, o si al atrasar el inicio quedaran días sin ningún turno,
-    /// se rechaza en vez de adivinar: con varias rotaciones sin anotar, se registran en
-    /// orden, una por una.
+    /// Si lo que sigue pegado al tramo ya es del turno pedido, se adelanta su inicio en vez de
+    /// dejar dos asignaciones consecutivas del mismo turno. Nunca se borra una fila: toda
+    /// modificación queda en la bitácora con su valor anterior.
     /// </para>
     /// </remarks>
     /// <returns>Los días cuyo turno cambia, o nulo si no cambia ninguno.</returns>
@@ -1086,108 +1334,17 @@ public sealed class ServicioTrabajadores(
         string usuario)
     {
         var asignaciones = trabajador.AsignacionesTurno;
-        var vigente = asignaciones.FirstOrDefault(a => a.FechaFin is null);
 
-        if (vigente is null)
+        // Mismo criterio que Reasignar: un cesado sin asignación abierta no recibe una nueva.
+        if (trabajador.FechaCese is not null && asignaciones.All(a => a.FechaFin is not null))
         {
-            // Mismo criterio que Reasignar: un cesado no recibe asignaciones nuevas.
-            if (trabajador.FechaCese is not null)
-            {
-                return null;
-            }
-
-            asignaciones.Add(new AsignacionTurno
-            {
-                TurnoId = turnoId,
-                CuadrillaId = cuadrillaId,
-                FechaInicio = desde,
-                CreadoPor = usuario
-            });
-            return new TramoAfectado(desde, null);
+            return null;
         }
 
-        var inicioVigente = vigente.FechaInicio;
-        var mismoTurno = vigente.Asigna(turnoId, cuadrillaId);
-
-        // La asignación cerrada más reciente es la que termina justo antes de la vigente.
-        var anterior = asignaciones
-            .Where(a => a.FechaFin is not null)
-            .OrderByDescending(a => a.FechaInicio)
-            .FirstOrDefault();
-
-        if (desde == inicioVigente)
-        {
-            if (mismoTurno)
-            {
-                return null;
-            }
-
-            vigente.TurnoId = turnoId;
-            vigente.CuadrillaId = cuadrillaId;
-            vigente.ModificadoPor = usuario;
-            return new TramoAfectado(desde, null);
-        }
-
-        if (desde > inicioVigente && !mismoTurno)
-        {
-            vigente.FechaFin = desde.AddDays(-1);
-            vigente.ModificadoPor = usuario;
-
-            asignaciones.Add(new AsignacionTurno
-            {
-                TurnoId = turnoId,
-                CuadrillaId = cuadrillaId,
-                FechaInicio = desde,
-                CreadoPor = usuario
-            });
-            return new TramoAfectado(desde, null);
-        }
-
-        if (desde > inicioVigente)
-        {
-            // Mismo turno, más tarde: los días del inicio anotado al día previo a la fecha
-            // vuelven al turno anterior, que tiene que venir pegado a la vigente.
-            if (anterior?.FechaFin is not { } finAnterior || finAnterior.AddDays(1) != inicioVigente)
-            {
-                throw new ReglaNegocioException(
-                    $"Ese turno ya rige desde el {inicioVigente:dd/MM/yyyy}. Para que empiece recién el " +
-                    $"{desde:dd/MM/yyyy}, los días del {inicioVigente:dd/MM/yyyy} al " +
-                    $"{desde.AddDays(-1):dd/MM/yyyy} quedarían sin turno. Si en esos días tuvo otro, " +
-                    $"regístrelo primero con «Rige desde» {inicioVigente:dd/MM/yyyy}.");
-            }
-
-            anterior.FechaFin = desde.AddDays(-1);
-            anterior.ModificadoPor = usuario;
-
-            vigente.FechaInicio = desde;
-            vigente.ModificadoPor = usuario;
-            return new TramoAfectado(inicioVigente, desde.AddDays(-1));
-        }
-
-        // La fecha es anterior al inicio de la vigente: la frontera con la anterior retrocede.
-        if (anterior?.FechaFin is { } fin && fin >= desde)
-        {
-            if (anterior.FechaInicio >= desde)
-            {
-                throw new ReglaNegocioException(
-                    $"Con esa fecha, la asignación de turno anterior —del " +
-                    $"{anterior.FechaInicio:dd/MM/yyyy} al {fin:dd/MM/yyyy}— desaparecería entera. " +
-                    "Desde la ficha solo se corre la frontera con la asignación anterior: si hubo " +
-                    "varias rotaciones sin anotar, regístrelas en orden, una por una.");
-            }
-
-            anterior.FechaFin = desde.AddDays(-1);
-            anterior.ModificadoPor = usuario;
-        }
-
-        vigente.FechaInicio = desde;
-        vigente.TurnoId = turnoId;
-        vigente.CuadrillaId = cuadrillaId;
-        vigente.ModificadoPor = usuario;
-
-        // Con el mismo turno solo cambian los días que se le quitaron a la anterior; con
-        // otro turno, además todos los de la vigente.
-        return new TramoAfectado(desde, mismoTurno ? inicioVigente.AddDays(-1) : null);
+        var plan = LineaDeTiempoTurno.Planear(asignaciones, turnoId, cuadrillaId, desde, trabajador.FechaIngreso);
+        return LineaDeTiempoTurno.Aplicar(asignaciones, plan, turnoId, cuadrillaId, usuario)
+            ? new TramoAfectado(plan.Desde, plan.Hasta)
+            : null;
     }
 
     /// <summary>
@@ -1199,17 +1356,23 @@ public sealed class ServicioTrabajadores(
     /// ficha pasaría a decir algo distinto de lo que se pagó. Solo se comprueba el cambio
     /// con fecha: sin ella el turno cambia desde mañana, igual que antes.
     /// </remarks>
-    private async Task GarantizarPeriodosAbiertosAsync(TramoAfectado? tramo, CancellationToken cancelacion)
+    private Task GarantizarPeriodosAbiertosAsync(TramoAfectado? tramo, CancellationToken cancelacion) =>
+        tramo is null ? Task.CompletedTask : GarantizarPeriodosAbiertosAsync([tramo], cancelacion);
+
+    private async Task GarantizarPeriodosAbiertosAsync(
+        IEnumerable<TramoAfectado> cambios,
+        CancellationToken cancelacion)
     {
-        if (tramo is null)
+        var tramos = cambios.ToList();
+        if (tramos.Count == 0)
         {
             return;
         }
 
         var cerrados = (await periodos.ListarAsync(incluirInactivos: false, cancelacion).ConfigureAwait(false))
             .Where(p => !p.EstaAbierto
-                        && p.FechaFin >= tramo.Desde
-                        && (tramo.Hasta is null || p.FechaInicio <= tramo.Hasta.Value))
+                        && tramos.Any(t => p.FechaFin >= t.Desde
+                            && (t.Hasta is null || p.FechaInicio <= t.Hasta.Value)))
             .OrderBy(p => p.FechaInicio)
             .ToList();
 
@@ -1225,7 +1388,7 @@ public sealed class ServicioTrabajadores(
 
         throw new ReglaNegocioException(
             $"El cambio de turno alcanzaría días {cuales}. Elija una fecha " +
-            $"posterior al {cerrados[^1].FechaFin:dd/MM/yyyy}, o reabra el periodo indicando el motivo.");
+            $"posterior al {cerrados[^1].FechaFin:dd/MM/yyyy}. Si debe corregir historia cerrada, siga el procedimiento F5.");
     }
 
     /// <summary>
@@ -1334,7 +1497,7 @@ public sealed class ServicioTrabajadores(
     /// corregir dos veces el mismo día un turno recién cambiado, que es lo normal cuando
     /// alguien se equivoca de turno al preparar la rotación.</para>
     /// </remarks>
-    private static void Reasignar<T>(
+    private static DateOnly? Reasignar<T>(
         Trabajador trabajador,
         ICollection<T> asignaciones,
         Func<T, bool> conservaElMismoValor,
@@ -1353,25 +1516,25 @@ public sealed class ServicioTrabajadores(
             // guardar su ficha— generaba una asignación que solapaba con toda su historia.
             if (trabajador.FechaCese is not null)
             {
-                return;
+                return null;
             }
 
             var nueva = abrirDesde(trabajador.FechaIngreso);
             nueva.CreadoPor = usuario;
             asignaciones.Add(nueva);
-            return;
+            return nueva.FechaInicio;
         }
 
         if (conservaElMismoValor(vigente))
         {
-            return;
+            return null;
         }
 
         if (vigente.FechaInicio > hoy)
         {
             reescribirValor(vigente);
             vigente.ModificadoPor = usuario;
-            return;
+            return vigente.FechaInicio;
         }
 
         vigente.FechaFin = hoy;
@@ -1380,5 +1543,6 @@ public sealed class ServicioTrabajadores(
         var siguiente = abrirDesde(hoy.AddDays(1));
         siguiente.CreadoPor = usuario;
         asignaciones.Add(siguiente);
+        return siguiente.FechaInicio;
     }
 }

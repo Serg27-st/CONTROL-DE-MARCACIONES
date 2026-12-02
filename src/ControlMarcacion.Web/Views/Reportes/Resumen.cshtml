@@ -11,7 +11,6 @@
 
     string Horas(decimal h) => h == 0 ? "—" : h.ToString("N2", cultura);
     string Dias(int d) => d == 0 ? "—" : d.ToString("N0", cultura);
-    string Soles(decimal s) => s == 0 ? "—" : "S/ " + s.ToString("N2", cultura);
 }
 
 <div class="titulo-pagina">
@@ -30,7 +29,13 @@
 else
 {
     <div class="tarjeta">
-        @if (r.TotalElementos == 0)
+        @if (Model.ConsultaFallida)
+        {
+            <div class="sin-resultados">
+                No se pudo consultar el resumen. Revise el mensaje de error e inténtelo nuevamente.
+            </div>
+        }
+        else if (Model.ConsultaExitosaSinResultados)
         {
             <div class="sin-resultados">
                 No hay tareo calculado para este alcance y estos filtros. Recalcule el periodo
@@ -40,19 +45,12 @@ else
         else
         {
             <div class="tabla-contenedor">
-                @*
-                    Cabecera de dos niveles: dieciocho columnas donde once son cifras no son
-                    dieciocho cosas distintas, sino identificación, días por estado, horas y
-                    dinero. Sin los grupos hay que leer el rótulo de cada una para saber si
-                    "35 %" son horas o soles.
-                *@
                 <table class="tabla tabla-resumen">
                     <thead>
                         <tr class="fila-grupos">
                             <th colspan="5"></th>
                             <th colspan="6" class="grupo-marca">Días por estado</th>
-                            <th colspan="5" class="grupo-tiempo">Horas acumuladas</th>
-                            <th colspan="2" class="grupo-desvio">Conceptos en soles</th>
+                            <th colspan="7" class="grupo-tiempo">Horas acumuladas</th>
                         </tr>
                         <tr>
                             <th>Trabajador</th>
@@ -69,10 +67,10 @@ else
                             <th class="col-numero">Ordinarias</th>
                             <th class="col-numero">Extra 25%</th>
                             <th class="col-numero">Extra 35%</th>
+                            <th class="col-numero">Extra 100%</th>
                             <th class="col-numero">Nocturnas</th>
                             <th class="col-numero">Tardanza</th>
-                            <th class="col-numero">Bono nocturno</th>
-                            <th class="col-numero">Movilidad</th>
+                            <th class="col-numero">Trabajadas</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -99,10 +97,10 @@ else
                                 <td class="col-numero">@Horas(f.HorasOrdinarias)</td>
                                 <td class="col-numero">@Horas(f.HorasExtra25)</td>
                                 <td class="col-numero">@Horas(f.HorasExtra35)</td>
+                                <td class="col-numero">@Horas(f.HorasExtra100)</td>
                                 <td class="col-numero">@Horas(f.HorasNocturnas)</td>
                                 <td class="col-numero">@Horas(f.HorasTardanza)</td>
-                                <td class="col-numero">@Soles(f.MontoBonoNocturno)</td>
-                                <td class="col-numero">@Soles(f.MontoMovilidad)</td>
+                                <td class="col-numero">@Horas(f.HorasTrabajadas)</td>
                             </tr>
                         }
                     </tbody>
@@ -127,10 +125,10 @@ else
                             <th class="col-numero">@t.HorasOrdinarias.ToString("N2", cultura)</th>
                             <th class="col-numero">@t.HorasExtra25.ToString("N2", cultura)</th>
                             <th class="col-numero">@t.HorasExtra35.ToString("N2", cultura)</th>
+                            <th class="col-numero">@t.HorasExtra100.ToString("N2", cultura)</th>
                             <th class="col-numero">@t.HorasNocturnas.ToString("N2", cultura)</th>
                             <th class="col-numero">@t.HorasTardanza.ToString("N2", cultura)</th>
-                            <th class="col-numero">S/ @t.MontoBonoNocturno.ToString("N2", cultura)</th>
-                            <th class="col-numero">S/ @t.MontoMovilidad.ToString("N2", cultura)</th>
+                            <th class="col-numero">@t.HorasTrabajadas.ToString("N2", cultura)</th>
                         </tr>
                     </tfoot>
                 </table>

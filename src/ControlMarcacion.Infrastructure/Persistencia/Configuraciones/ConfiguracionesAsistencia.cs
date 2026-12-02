@@ -14,6 +14,7 @@ public class TareoDiarioConfiguracion : IEntityTypeConfiguration<TareoDiario>
 
         builder.Property(t => t.Estado).HasConversion<string>().HasMaxLength(30).IsRequired();
         builder.Property(t => t.Observacion).HasMaxLength(500);
+        builder.Property(t => t.ContextoProgramacionJson).HasMaxLength(12000);
 
         // Distingue descanso semanal de feriado: son artículos legales distintos y cada uno
         // tiene su propia tasa con vigencia. Como texto, para que se lea en la base.

@@ -28,6 +28,23 @@ public interface IServicioSolicitudes
         CancellationToken cancelacion = default);
 
     /// <summary>
+    /// Registra y aprueba, en una sola operación atómica, la misma justificación por horas para
+    /// un grupo de trabajadores — el caso de uso que la motiva es la movilidad empresarial que
+    /// llega tarde y afecta a varias personas a la vez.
+    /// </summary>
+    /// <remarks>
+    /// No crea ningún módulo nuevo: para cada trabajador repite exactamente
+    /// <see cref="GuardarAsync"/> seguido de <see cref="AprobarAsync"/>, dentro de una única
+    /// transacción. Si cualquiera de los trabajadores no puede justificarse ese día (periodo
+    /// cerrado, ya tiene otra justificación, el tipo no corresponde), no se guarda ninguno del
+    /// grupo y la excepción dice de quién se trata.
+    /// </remarks>
+    Task<ResultadoJustificacionGrupal> JustificarGrupalAsync(
+        JustificarGrupalRequest solicitud,
+        string usuario,
+        CancellationToken cancelacion = default);
+
+    /// <summary>
     /// Aprueba la solicitud y genera una justificación por cada día cubierto, en una sola
     /// operación atómica. Si cualquier día no puede justificarse, no aprueba ni genera filas.
     /// </summary>
@@ -104,6 +121,12 @@ public interface IServicioSolicitudes
         string? motivo,
         string usuario,
         CancellationToken cancelacion = default);
+
+    Task<ExcepcionTurnoVigenteDto?> ObtenerExcepcionVigenteAsync(
+        long trabajadorId, DateOnly fecha, CancellationToken cancelacion = default);
+
+    Task<long> SustituirExcepcionTurnoAsync(
+        SustituirExcepcionTurnoRequest solicitud, string coordinador, CancellationToken cancelacion = default);
 
     Task<IReadOnlyList<OpcionDto>> TurnosAsync(CancellationToken cancelacion = default);
 

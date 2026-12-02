@@ -30,15 +30,8 @@ public interface IServicioReportes
     /// <remarks>
     /// Los totales <b>no</b> se sacan de la página devuelta: se calculan sobre todas las
     /// filas del alcance. Es la diferencia entre "el total del mes" y "el total de lo que
-    /// alcanzo a ver", y este reporte va a planilla.
-    ///
-    /// El recorte se hace en memoria y no en SQL, al contrario que en
-    /// <see cref="ExcepcionesPaginadasAsync"/>. No es un descuido: el resumen es una fila
-    /// por trabajador —cientos, no miles— y sus totales exigen recorrer el alcance entero
-    /// de todas formas, porque el bono nocturno se resuelve día por día con la RMV vigente
-    /// en cada fecha. Paginar en la base obligaría a hacer ese trabajo dos veces.
-    /// Lo que sí se evita, que es el problema real, es mandarle 200 filas de 18 columnas
-    /// al navegador de una planta.
+    /// alcanzo a ver", y este reporte va a planilla. El recorte se hace en memoria porque
+    /// los totales obligan a materializar el alcance completo de todas formas.
     /// </remarks>
     Task<ResumenTareoPagina> ResumenTareoPaginadoAsync(
         FiltroReporte filtro,
@@ -113,4 +106,11 @@ public interface IExportadorReportesExcel
     /// <c>Vacaciones-Licencias</c>, con la estructura del archivo modelo de GCA.
     /// </summary>
     byte[] ExportarTareoFinal(MetadatosReporte metadatos, TareoFinalDto tareo);
+
+    /// <summary>
+    /// El libro histórico de una versión final (F5-B4): la hoja de la planta, <c>VACACIONES</c>,
+    /// <c>DESCANSO MEDICO</c>, <c>LICENCIA</c> y <c>Trazabilidad</c>. Escribe únicamente lo que trae
+    /// <paramref name="historico"/>, que sale de la versión congelada.
+    /// </summary>
+    byte[] ExportarTareoHistorico(TareoHistoricoDto historico);
 }

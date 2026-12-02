@@ -10,13 +10,11 @@ using Xunit;
 namespace ControlMarcacion.Infrastructure.Tests.Reportes;
 
 /// <summary>
-/// F2.1.1 — Elegibilidad del bono nocturno empresarial.
+/// Regresión temporal del resumen: nocturnidad sin valorización salarial.
 /// </summary>
 /// <remarks>
-/// La auditoría de F2.1 encontró que <c>CalcularBonoNocturnoPorTrabajadorAsync</c>
-/// sumaba un día completo de bono por cualquier minuto nocturno &gt; 0, incluidos sábados
-/// extraordinarios, feriados trabajados y descansos. F2.1.1 restringe la elegibilidad a
-/// jornadas con tramo ordinario y día laborable (<c>TipoDiaNoLaborable=Ninguno</c>).
+/// La clasificación de la jornada puede cambiar, pero el resumen siempre conserva los
+/// minutos nocturnos físicos y no requiere sueldo para informarlos.
 /// </remarks>
 public sealed class F2_1_1_ElegibilidadBonoNocturno : IDisposable
 {
@@ -50,76 +48,66 @@ public sealed class F2_1_1_ElegibilidadBonoNocturno : IDisposable
     // F2.1.1-B1 ----------------------------------------------------------
 
     [Fact]
-    public async Task B1_jornada_ordinaria_nocturna_genera_bono()
+    public async Task B1_jornada_ordinaria_nocturna_conserva_minutos()
     {
         var t = await CrearTrabajadorAsync("71111111", "ORD", "NOCTURNO");
-        await AgregarSueldoAsync(t, 1000m);
-
         await AgregarTareoAsync(t, new DateOnly(2026, 7, 15),
             minutosOrdinarios: 480, minutosNocturnos: 300,
             tipoDiaNoLaborable: TipoDiaNoLaborable.Ninguno);
 
         var resumen = await servicio.ResumenTareoAsync(Filtro(), CancellationToken.None);
-        resumen.Single(r => r.TrabajadorId == t).MontoBonoNocturno.ShouldBeGreaterThan(0m);
+        resumen.Single(r => r.TrabajadorId == t).MinutosNocturnos.ShouldBe(300);
     }
 
     // F2.1.1-B2 ----------------------------------------------------------
 
     [Fact]
-    public async Task B2_sabado_extraordinario_con_nocturnos_NO_genera_bono()
+    public async Task B2_sabado_extraordinario_conserva_nocturnos_sin_sueldo()
     {
         var t = await CrearTrabajadorAsync("72222222", "EXT", "SABADO");
-        await AgregarSueldoAsync(t, 1000m);
-
         // Un sábado extraordinario con nocturnos pero ordinarios=0: todo es HE/HE100.
         await AgregarTareoAsync(t, new DateOnly(2026, 7, 4),
             minutosOrdinarios: 0, minutosNocturnos: 300,
             tipoDiaNoLaborable: TipoDiaNoLaborable.Ninguno);
 
         var resumen = await servicio.ResumenTareoAsync(Filtro(), CancellationToken.None);
-        resumen.Single(r => r.TrabajadorId == t).MontoBonoNocturno.ShouldBe(0m);
+        resumen.Single(r => r.TrabajadorId == t).MinutosNocturnos.ShouldBe(300);
     }
 
     // F2.1.1-B3 ----------------------------------------------------------
 
     [Fact]
-    public async Task B3_feriado_trabajado_con_nocturnos_NO_genera_bono()
+    public async Task B3_feriado_trabajado_conserva_nocturnos_sin_sueldo()
     {
         var t = await CrearTrabajadorAsync("73333333", "FER", "TRABAJADO");
-        await AgregarSueldoAsync(t, 1000m);
-
         await AgregarTareoAsync(t, new DateOnly(2026, 7, 28),
             minutosOrdinarios: 480, minutosNocturnos: 120,
             tipoDiaNoLaborable: TipoDiaNoLaborable.Feriado);
 
         var resumen = await servicio.ResumenTareoAsync(Filtro(), CancellationToken.None);
-        resumen.Single(r => r.TrabajadorId == t).MontoBonoNocturno.ShouldBe(0m);
+        resumen.Single(r => r.TrabajadorId == t).MinutosNocturnos.ShouldBe(120);
     }
 
     // F2.1.1-B4 ----------------------------------------------------------
 
     [Fact]
-    public async Task B4_descanso_dominical_trabajado_con_nocturnos_NO_genera_bono()
+    public async Task B4_descanso_dominical_conserva_nocturnos_sin_sueldo()
     {
         var t = await CrearTrabajadorAsync("74444444", "DOM", "TRABAJADO");
-        await AgregarSueldoAsync(t, 1000m);
-
         await AgregarTareoAsync(t, new DateOnly(2026, 7, 26),
             minutosOrdinarios: 0, minutosNocturnos: 200,
             tipoDiaNoLaborable: TipoDiaNoLaborable.DescansoSemanal);
 
         var resumen = await servicio.ResumenTareoAsync(Filtro(), CancellationToken.None);
-        resumen.Single(r => r.TrabajadorId == t).MontoBonoNocturno.ShouldBe(0m);
+        resumen.Single(r => r.TrabajadorId == t).MinutosNocturnos.ShouldBe(200);
     }
 
     // F2.1.1-B5 ----------------------------------------------------------
 
     [Fact]
-    public async Task B5_dia_laborable_con_marcaciones_incompletas_sin_ordinarios_NO_genera_bono()
+    public async Task B5_jornada_incompleta_conserva_nocturnos_sin_sueldo()
     {
         var t = await CrearTrabajadorAsync("75555555", "INCOMP", "LETA");
-        await AgregarSueldoAsync(t, 1000m);
-
         // Jornada incompleta: hubo marca pero no armó jornada. Ordinarios=0, nocturnos=60.
         // Es el caso rector del hallazgo: el motor registra nocturnos físicos pero el día
         // no es elegible para el piso empresarial porque no hubo jornada ordinaria.
@@ -128,7 +116,7 @@ public sealed class F2_1_1_ElegibilidadBonoNocturno : IDisposable
             tipoDiaNoLaborable: TipoDiaNoLaborable.Ninguno);
 
         var resumen = await servicio.ResumenTareoAsync(Filtro(), CancellationToken.None);
-        resumen.Single(r => r.TrabajadorId == t).MontoBonoNocturno.ShouldBe(0m);
+        resumen.Single(r => r.TrabajadorId == t).MinutosNocturnos.ShouldBe(60);
     }
 
     // ------------------------------------------------------------------
@@ -159,18 +147,6 @@ public sealed class F2_1_1_ElegibilidadBonoNocturno : IDisposable
         await contexto.Trabajadores.AddAsync(t);
         await contexto.SaveChangesAsync();
         return t.Id;
-    }
-
-    private async Task AgregarSueldoAsync(long trabajadorId, decimal sueldo)
-    {
-        await contexto.AsignacionesSueldo.AddAsync(new AsignacionSueldo
-        {
-            TrabajadorId = trabajadorId,
-            SueldoBasicoMensual = sueldo,
-            FechaInicio = new DateOnly(2026, 1, 1),
-            FechaFin = null
-        });
-        await contexto.SaveChangesAsync();
     }
 
     private async Task AgregarTareoAsync(

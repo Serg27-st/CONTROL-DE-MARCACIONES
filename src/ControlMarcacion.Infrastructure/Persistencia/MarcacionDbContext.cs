@@ -1,5 +1,6 @@
 using System.Text;
 using ControlMarcacion.Domain.Asistencia;
+using ControlMarcacion.Domain.Asistencia.Versiones;
 using ControlMarcacion.Domain.Auditoria;
 using ControlMarcacion.Domain.Catalogos;
 using ControlMarcacion.Domain.Comun;
@@ -41,6 +42,7 @@ public class MarcacionDbContext(DbContextOptions<MarcacionDbContext> options)
     public DbSet<Trabajador> Trabajadores => Set<Trabajador>();
     public DbSet<AsignacionMarcador> AsignacionesMarcador => Set<AsignacionMarcador>();
     public DbSet<AsignacionTurno> AsignacionesTurno => Set<AsignacionTurno>();
+    public DbSet<TrasladoTemporalCuadrilla> TrasladosTemporalesCuadrilla => Set<TrasladoTemporalCuadrilla>();
     public DbSet<AsignacionSueldo> AsignacionesSueldo => Set<AsignacionSueldo>();
 
     /// <summary>El área que tuvo cada trabajador por fecha. Ver <see cref="AsignacionArea"/>.</summary>
@@ -61,6 +63,9 @@ public class MarcacionDbContext(DbContextOptions<MarcacionDbContext> options)
     public DbSet<TurnoPlanta> TurnosPlanta => Set<TurnoPlanta>();
     public DbSet<Cuadrilla> Cuadrillas => Set<Cuadrilla>();
     public DbSet<ProgramacionCuadrilla> ProgramacionesCuadrilla => Set<ProgramacionCuadrilla>();
+    public DbSet<SustitucionTemporalCuadrilla> SustitucionesTemporalesCuadrilla => Set<SustitucionTemporalCuadrilla>();
+    public DbSet<DerivacionProgramacionCuadrilla> DerivacionesProgramacionCuadrilla => Set<DerivacionProgramacionCuadrilla>();
+    public DbSet<ImpactoSustitucionCuadrilla> ImpactosSustitucionCuadrilla => Set<ImpactoSustitucionCuadrilla>();
     public DbSet<TramoRotacion> TramosRotacion => Set<TramoRotacion>();
     public DbSet<Periodo> Periodos => Set<Periodo>();
     public DbSet<TipoAusencia> TiposAusencia => Set<TipoAusencia>();
@@ -76,6 +81,7 @@ public class MarcacionDbContext(DbContextOptions<MarcacionDbContext> options)
     // Solicitudes y justificaciones
     public DbSet<SolicitudAusencia> SolicitudesAusencia => Set<SolicitudAusencia>();
     public DbSet<SolicitudCambioTurno> SolicitudesCambioTurno => Set<SolicitudCambioTurno>();
+    public DbSet<ExcepcionTurno> ExcepcionesTurno => Set<ExcepcionTurno>();
     public DbSet<Justificacion> Justificaciones => Set<Justificacion>();
 
     // Asistencia y normativa
@@ -85,6 +91,14 @@ public class MarcacionDbContext(DbContextOptions<MarcacionDbContext> options)
     public DbSet<TasaSobretasa> TasasSobretasa => Set<TasaSobretasa>();
     public DbSet<ParametroLegal> ParametrosLegales => Set<ParametroLegal>();
     public DbSet<ReintegroTareo> ReintegrosTareo => Set<ReintegroTareo>();
+
+    // Versiones finales del tareo (F5-B2). Inmutables: ver GarantizarVersionesInmutables y los
+    // triggers de la migración VersionesFinalesDeTareo.
+    public DbSet<VersionTareo> VersionesTareo => Set<VersionTareo>();
+    public DbSet<VersionTareoTrabajador> VersionesTareoTrabajadores => Set<VersionTareoTrabajador>();
+    public DbSet<VersionTareoDia> VersionesTareoDias => Set<VersionTareoDia>();
+    public DbSet<VersionTareoAnexo> VersionesTareoAnexos => Set<VersionTareoAnexo>();
+    public DbSet<EntregaVersionTareo> EntregasVersionTareo => Set<EntregaVersionTareo>();
 
     // Seguridad. Los usuarios y roles los aporta IdentityDbContext; esta es la única
     // tabla propia del módulo.
@@ -156,6 +170,43 @@ public class MarcacionDbContext(DbContextOptions<MarcacionDbContext> options)
         }
 
         return base.SaveChangesAsync(cancellationToken);
+    }
+
+    private static readonly HashSet<Type> TiposDeVersionFinal =
+    [
+        typeof(VersionTareo), typeof(VersionTareoTrabajador), typeof(VersionTareoDia),
+        typeof(VersionTareoAnexo), typeof(EntregaVersionTareo)
+    ];
+
+    /// <summary>
+    /// Una versión final del tareo no se edita ni se elimina: lo que se guarda de ella solo puede ser
+    /// una inserción. Es la segunda capa de defensa (la tercera son los triggers de la base); no cubre
+    /// <c>ExecuteUpdate</c>, <c>ExecuteDelete</c> ni SQL directo, que solo los triggers detienen.
+    /// </summary>
+    private void GarantizarVersionesInmutables()
+    {
+        var tocada = ChangeTracker.Entries()
+            .FirstOrDefault(e => e.State is EntityState.Modified or EntityState.Deleted
+                                 && TiposDeVersionFinal.Contains(e.Entity.GetType()));
+
+        if (tocada is not null)
+        {
+            throw new InvalidOperationException(
+                $"Una versión final del tareo no se modifica ni se elimina ({tocada.Entity.GetType().Name}). " +
+                "Una corrección es una versión nueva.");
+        }
+    }
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        GarantizarVersionesInmutables();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        GarantizarVersionesInmutables();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
     }
 
     /// <summary>

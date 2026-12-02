@@ -1,67 +1,98 @@
+@using Microsoft.AspNetCore.Mvc.ViewFeatures
 @model EditarCuadrillaVm
 @{
     ViewData["Title"] = Model.EsNuevo ? "Nueva cuadrilla" : "Editar cuadrilla";
+    var rotacion = new ViewDataDictionary(ViewData);
+    rotacion.TemplateInfo.HtmlFieldPrefix = "Rotacion";
 }
-
 <div class="titulo-pagina">
     <h1>@ViewData["Title"]</h1>
     <a class="boton boton-secundario" asp-action="Index">Volver a cuadrillas</a>
 </div>
-
-<form method="post" asp-action="Guardar">
-    @Html.AntiForgeryToken()
-    <input type="hidden" asp-for="Datos.Id" />
-
-    @if (!ViewData.ModelState.IsValid)
+@if (!Model.EsNuevo && !Model.Flujo)
+{
+    <nav class="cuad-acciones" aria-label="Administrar cuadrilla">
+        @if (Model.Datos.Activo)
+        {
+            <a asp-action="Editar" asp-route-id="@Model.Datos.Id" asp-route-flujo="true">Abrir edición guiada</a>
+            <a asp-action="Programar" asp-route-id="@Model.Datos.Id">Cambiar rotación</a>
+            <a asp-action="Detalle" asp-route-id="@Model.Datos.Id">Gestionar integrantes</a>
+        }
+        else
+        {
+            <a asp-action="Detalle" asp-route-id="@Model.Datos.Id">Ver detalle</a>
+        }
+    </nav>
+}
+<form method="post" asp-action="Guardar" data-cuad-form data-cuad-opciones="@(Model.Flujo ? Url.Action("OpcionesEdicion") : null)"
+      data-cuad-revisada="@((Model.Revision is not null).ToString().ToLowerInvariant())">
+    <input type="hidden" asp-for="Datos.Id" data-cuad-id />
+    <input type="hidden" name="Flujo" value="@Model.Flujo.ToString().ToLowerInvariant()" />
+    <partial name="_ErroresOperacion" />
+    @if (Model.Flujo)
     {
-        <div class="aviso aviso-error" role="alert">
-            <strong>No se pudo guardar. Revise lo siguiente:</strong>
-            <ul>
-                @foreach (var error in ViewData.ModelState.Values.SelectMany(v => v.Errors))
+        <ol class="cuad-pasos" aria-label="Pasos de edición" data-cuad-pasos>
+            <li>Datos</li><li>Rotación</li><li>Trabajadores</li><li>Revisión</li>
+        </ol>
+    }
+    <section class="tarjeta" data-cuad-paso="0" aria-labelledby="edit-datos">
+        <h2 id="edit-datos" tabindex="-1">Datos</h2>
+        <div class="rejilla cuad-campos">
+            <div class="campo"><label asp-for="Datos.Codigo">Código</label><input asp-for="Datos.Codigo" maxlength="20" required /><span asp-validation-for="Datos.Codigo" class="error-campo"></span></div>
+            <div class="campo"><label asp-for="Datos.Nombre">Nombre</label><input asp-for="Datos.Nombre" maxlength="80" required /><span asp-validation-for="Datos.Nombre" class="error-campo"></span></div>
+            <div class="campo"><label asp-for="Datos.PlantaId">Planta</label><select asp-for="Datos.PlantaId" data-cuad-planta required asp-items="@(new SelectList(Model.Plantas, "Id", "Nombre"))"><option value="">Seleccione…</option></select><span asp-validation-for="Datos.PlantaId" class="error-campo"></span></div>
+            <input type="hidden" name="Datos.Activo" value="@Model.Datos.Activo.ToString().ToLowerInvariant()" />
+        </div>
+    </section>
+    @if (Model.Flujo)
+    {
+        <section class="tarjeta" data-cuad-paso="1" aria-labelledby="edit-rotacion">
+            <h2 id="edit-rotacion" tabindex="-1">Rotación</h2>
+            <partial name="_CamposRotacion" model="Model.Rotacion" view-data="rotacion" />
+            <noscript><button class="boton boton-secundario" name="paso" value="opciones" formnovalidate>Actualizar opciones de planta y fecha</button></noscript>
+        </section>
+        <section class="tarjeta" data-cuad-paso="2" aria-labelledby="edit-trabajadores">
+            <h2 id="edit-trabajadores" tabindex="-1">Trabajadores</h2>
+            <p>Seleccione a quienes se incorporarán en la fecha efectiva de la rotación.</p>
+            <div class="campo"><label for="filtro-personas">Buscar por DNI o nombre</label><input id="filtro-personas" type="search" data-cuad-buscar /></div>
+            <p role="status" data-cuad-opciones-estado>@Model.Candidatos.Count persona(s) disponible(s)</p>
+            <div class="cuad-personas" data-cuad-personas role="group" aria-label="Trabajadores disponibles">
+                @foreach (var candidato in Model.Candidatos)
                 {
-                    <li>@error.ErrorMessage</li>
+                    <label data-cuad-persona>
+                        <input type="checkbox" name="TrabajadorIds" value="@candidato.TrabajadorId" checked="@Model.TrabajadorIds.Contains(candidato.TrabajadorId)" />
+                        <span>@candidato.Nombre · @candidato.NumeroDocumento<br /><small>@(candidato.AsignacionActual ?? "Sin turno")</small></span>
+                    </label>
                 }
-            </ul>
+            </div>
+        </section>
+        <div data-cuad-paso="3">
+            @if (Model.Revision is { } revision)
+            {
+                <partial name="_RevisionOperacion" model="revision" />
+                <input type="hidden" name="Comprobante" value="@Model.Comprobante" />
+                <label class="cuad-confirmar"><input type="checkbox" name="Confirma" value="true" required /> Confirmo los datos, la rotación y la selección revisada</label>
+                <button class="boton boton-secundario" name="paso" value="revisar" formnovalidate>Volver a revisar</button>
+            }
+            else
+            {
+                <section class="tarjeta">
+                    <h2 tabindex="-1">Revisión</h2>
+                    <p data-cuad-seleccion-resumen>Revise las fechas, turnos y personas antes de guardar.</p>
+                </section>
+            }
         </div>
     }
-
-    <div class="tarjeta">
-        <div class="rejilla">
-            <div class="campo">
-                <label asp-for="Datos.Codigo">Código</label>
-                <input asp-for="Datos.Codigo" type="text" maxlength="20" placeholder="A" />
-                <span class="error-campo" asp-validation-for="Datos.Codigo"></span>
-                <small class="texto-suave">Único dentro de la unidad: «A» y «B» en cada una.</small>
-            </div>
-
-            <div class="campo">
-                <label asp-for="Datos.Nombre">Nombre</label>
-                <input asp-for="Datos.Nombre" type="text" maxlength="80" placeholder="Cuadrilla A" />
-                <span class="error-campo" asp-validation-for="Datos.Nombre"></span>
-            </div>
-
-            <div class="campo">
-                <label asp-for="Datos.PlantaId">Unidad</label>
-                <select asp-for="Datos.PlantaId" class="select-buscable"
-                        asp-items="@(new SelectList(Model.Plantas, "Id", "Nombre"))">
-                    <option value="">Seleccione…</option>
-                </select>
-                <span class="error-campo" asp-validation-for="Datos.PlantaId"></span>
-                <small class="texto-suave">
-                    Solo pueden integrarla trabajadores de esta unidad, y su ciclo solo admite
-                    turnos habilitados en ella.
-                </small>
-            </div>
-
-            <div class="campo campo-casilla">
-                <input asp-for="Datos.Activo" type="checkbox" />
-                <label asp-for="Datos.Activo">Activa</label>
-            </div>
-        </div>
-    </div>
-
     <div class="acciones">
-        <button type="submit" class="boton boton-primario">Guardar</button>
+        @if (Model.Flujo)
+        {
+            <button class="boton boton-secundario" type="button" data-cuad-anterior hidden>Anterior</button>
+            <button class="boton boton-primario" type="button" data-cuad-siguiente hidden>Siguiente</button>
+        }
+        <button class="boton boton-primario" type="submit" data-cuad-enviar>@(Model.Revision is not null ? "Confirmar y guardar" : Model.Flujo ? "Ver propuesta" : "Guardar datos")</button>
         <a class="boton boton-secundario" asp-action="Index">Cancelar</a>
     </div>
 </form>
+@section Scripts {
+    <script src="~/js/programacion-cuadrilla.js" asp-append-version="true"></script>
+}

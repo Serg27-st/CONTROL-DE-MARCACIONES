@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using ControlMarcacion.Application.Catalogos;
 using ControlMarcacion.Application.Comun;
 using ControlMarcacion.Application.Marcaciones;
 using ControlMarcacion.Domain.Comun;
@@ -16,7 +17,8 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
     IServicioConciliacionBiometrica conciliador,
     IProveedorEvidenciaIdentidad evidencias,
     IContextoAutorizacionVinculacionBiometrica autorizacion,
-    IProveedorAlcancePlantas alcance) : IServicioConfirmacionVinculacionBiometrica
+    IProveedorAlcancePlantas alcance,
+    IServicioMarcadores marcadores) : IServicioConfirmacionVinculacionBiometrica
 {
     private static readonly TimeSpan VigenciaPropuesta = TimeSpan.FromMinutes(30);
     private const int VersionPoliticaIdentidad = 1;
@@ -101,6 +103,128 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
         await transaccion.CommitAsync(cancelacion).ConfigureAwait(false);
 
         return await ProyectarAsync(lote, cancelacion).ConfigureAwait(false);
+    }
+
+    public async Task<PropuestaConfirmacionBiometricaDto> AsignarTrabajadorManualAsync(
+        AsignarTrabajadorManualBiometricoRequest solicitud,
+        CancellationToken cancelacion = default)
+    {
+        ArgumentNullException.ThrowIfNull(solicitud);
+        ValidarAutorizacion();
+        if (solicitud.ConciliacionId == Guid.Empty || solicitud.Version <= 0
+            || solicitud.DecisionId <= 0 || solicitud.TrabajadorId <= 0)
+        {
+            throw new ReglaNegocioException("La selección manual es inválida.");
+        }
+
+        await contexto.Database.OpenConnectionAsync(cancelacion).ConfigureAwait(false);
+        await using var transaccionSqlite = ((SqliteConnection)contexto.Database.GetDbConnection())
+            .BeginTransaction(deferred: false);
+        await contexto.Database.UseTransactionAsync(transaccionSqlite, cancelacion).ConfigureAwait(false);
+        try
+        {
+            var lote = await contexto.ConciliacionesBiometricas
+                .Include(c => c.Decisiones)
+                .SingleOrDefaultAsync(c => c.IdentificadorPublico == solicitud.ConciliacionId, cancelacion)
+                .ConfigureAwait(false)
+                ?? throw new RecursoNoEncontradoException("la conciliación", solicitud.ConciliacionId);
+            await GarantizarPlantaAutorizadaAsync(lote.PlantaId, cancelacion).ConfigureAwait(false);
+
+            if (lote.Version != solicitud.Version)
+            {
+                throw new ReglaNegocioException("La versión de la conciliación está desactualizada.");
+            }
+            if (lote.ExpiraEn <= DateTime.Now)
+            {
+                throw new ReglaNegocioException("La propuesta expiró; ejecute una nueva conciliación.");
+            }
+
+            var decision = lote.Decisiones.SingleOrDefault(d => d.Id == solicitud.DecisionId)
+                ?? throw new ReglaNegocioException("La decisión no pertenece al lote indicado.");
+            if (decision.Resultado != ResultadoDecisionVinculacion.RevisionManual
+                || !RequiereIdentificacionManual(decision))
+            {
+                throw new ReglaNegocioException("La decisión no admite identificación manual.");
+            }
+            if (string.IsNullOrWhiteSpace(decision.Pin) || decision.Pin.Length > 30
+                || lote.Decisiones.Count(d => string.Equals(d.Pin, decision.Pin, StringComparison.Ordinal)) != 1)
+            {
+                throw new ReglaNegocioException("El PIN es inválido o está duplicado dentro del lote.");
+            }
+            if (decision.EquipoId != lote.EquipoId
+                || !await contexto.EquiposMarcador.AsNoTracking().AnyAsync(e =>
+                    e.Id == decision.EquipoId && e.PlantaId == lote.PlantaId && e.Activo, cancelacion)
+                    .ConfigureAwait(false))
+            {
+                throw new ReglaNegocioException("El equipo de la decisión no es válido para el lote.");
+            }
+
+            var identidad = await contexto.Trabajadores.AsNoTracking()
+                .Where(t => t.Id == solicitud.TrabajadorId)
+                .Select(t => new { t.Id, t.TipoDocumentoId, t.NumeroDocumento })
+                .SingleOrDefaultAsync(cancelacion)
+                .ConfigureAwait(false)
+                ?? throw new RecursoNoEncontradoException("el trabajador", solicitud.TrabajadorId);
+            if (!await TrabajadorVigenteEnPlantaAsync(
+                    identidad.Id, lote.PlantaId, decision.FechaInicio, decision.FechaFin, cancelacion)
+                .ConfigureAwait(false))
+            {
+                throw new ReglaNegocioException(
+                    "El trabajador no tiene vigencia laboral y de planta durante todo el intervalo.");
+            }
+            if (await ExisteSolapamientoAsync(
+                    identidad.Id, decision.EquipoId, decision.Pin,
+                    decision.FechaInicio, decision.FechaFin, cancelacion).ConfigureAwait(false))
+            {
+                throw new ReglaNegocioException(
+                    "Existe una asignación incompatible o superpuesta. Si el código ya es de otro " +
+                    "trabajador, use la reasignación de marcador desde la Ficha de Personal.");
+            }
+            if (lote.Decisiones.Any(d => d.Id != decision.Id
+                    && d.Resultado == ResultadoDecisionVinculacion.Pendiente
+                    && (d.TrabajadorId == identidad.Id
+                        || (d.EquipoId == decision.EquipoId
+                            && string.Equals(d.Pin, decision.Pin, StringComparison.Ordinal)))
+                    && IntervalosSeSuperponen(
+                        d.FechaInicio, d.FechaFin, decision.FechaInicio, decision.FechaFin)))
+            {
+                throw new ReglaNegocioException("Otra decisión pendiente del lote es incompatible con la selección.");
+            }
+
+            var ahora = DateTime.Now;
+            decision.TrabajadorId = identidad.Id;
+            decision.BaseConfirmacion = BaseConfirmacionVinculacion.SeleccionManual;
+            decision.NaturalezaVigencia = NaturalezaVigenciaVinculacion.Declarada;
+            decision.CategoriaEvidencia = BaseConfirmacionVinculacion.SeleccionManual.ToString();
+            decision.ReferenciaEvidencia = $"MANUAL:{lote.IdentificadorPublico:N}:{decision.Id}";
+            // SQLite conserva los ticks de DateTime, pero no Kind. La selección manual
+            // registra hora de pared local, sin convertirla a otra zona.
+            decision.EvidenciaVerificadaEn = DateTime.SpecifyKind(ahora, DateTimeKind.Unspecified);
+            decision.EvidenciaExpiraEn = lote.ExpiraEn;
+            decision.ModificadoPor = autorizacion.Usuario;
+            decision.HuellaEvidencia = HuellaSeleccionManual(
+                lote, decision, identidad.TipoDocumentoId, identidad.NumeroDocumento);
+            decision.Resultado = ResultadoDecisionVinculacion.Pendiente;
+            decision.MotivoResultado = null;
+            decision.HuellaEstado = await CalcularHuellaEstadoAsync(decision, cancelacion).ConfigureAwait(false);
+            decision.ClaveIdempotencia = Hash(
+                $"MANUAL|{lote.IdentificadorPublico}|{decision.Id}|{identidad.Id}|{decision.EquipoId}|" +
+                $"{decision.Pin}|{decision.FechaInicio:yyyyMMdd}|{decision.FechaFin:yyyyMMdd}");
+            lote.Version++;
+            lote.ModificadoPor = autorizacion.Usuario;
+            lote.HuellaEstado = Hash(string.Join('|', lote.Decisiones
+                .OrderBy(d => d.IndiceRegistro).Select(d => d.HuellaEstado)));
+
+            await contexto.SaveChangesAsync(cancelacion).ConfigureAwait(false);
+            var propuesta = await ProyectarAsync(lote, cancelacion).ConfigureAwait(false);
+            await transaccionSqlite.CommitAsync(cancelacion).ConfigureAwait(false);
+            return propuesta;
+        }
+        finally
+        {
+            contexto.Database.UseTransaction(null);
+            await contexto.Database.CloseConnectionAsync().ConfigureAwait(false);
+        }
     }
 
     public async Task<ResultadoConfirmacionBiometricaLote> ConfirmarLoteAsync(
@@ -255,7 +379,8 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
                      cancelacion).ConfigureAwait(false))
         {
             decision.Resultado = ResultadoDecisionVinculacion.ConflictoVigencia;
-            decision.MotivoResultado = "Existe una asignación superpuesta en el intervalo solicitado.";
+            decision.MotivoResultado = "Existe una asignación superpuesta en el intervalo solicitado. " +
+                "Si el código ya es de otro trabajador, use la reasignación de marcador desde la Ficha de Personal.";
         }
         else
         {
@@ -404,12 +529,6 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
                 : ResultadoDecisionVinculacion.RevisionManual;
             decision.MotivoResultado = $"La coincidencia operativa requiere revisión: {resultado.Estado}.";
         }
-        else if (solicitud.FechaInicio < DateOnly.FromDateTime(ahora))
-        {
-            decision.Resultado = ResultadoDecisionVinculacion.RevisionManual;
-            decision.MotivoResultado =
-                "user.u no acredita una fecha histórica de enrolamiento; se requiere control específico.";
-        }
         else if (!await TrabajadorVigenteEnPlantaAsync(
                      resultado.TrabajadorId!.Value,
                      lote.PlantaId,
@@ -430,7 +549,8 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
                      cancelacion).ConfigureAwait(false))
         {
             decision.Resultado = ResultadoDecisionVinculacion.ConflictoVigencia;
-            decision.MotivoResultado = "Existe una asignación superpuesta en el intervalo solicitado.";
+            decision.MotivoResultado = "Existe una asignación superpuesta en el intervalo solicitado. " +
+                "Si el código ya es de otro trabajador, use la reasignación de marcador desde la Ficha de Personal.";
         }
         else
         {
@@ -484,11 +604,15 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
             }
 
             var esAmpliacionHistorica = EsAmpliacionHistorica(decision);
-            var evidenciaCoincide = decision.BaseConfirmacion == BaseConfirmacionVinculacion.ReglaOperativaUserU
-                ? esAmpliacionHistorica
+            var evidenciaCoincide = decision.BaseConfirmacion switch
+            {
+                BaseConfirmacionVinculacion.ReglaOperativaUserU => esAmpliacionHistorica
                     ? await EvidenciaOperativaAmpliacionCoincideAsync(decision, cancelacion).ConfigureAwait(false)
-                    : await EvidenciaOperativaCoincideAsync(decision, cancelacion).ConfigureAwait(false)
-                : await EvidenciaDocumentalCoincideAsync(decision, cancelacion).ConfigureAwait(false);
+                    : await EvidenciaOperativaCoincideAsync(decision, cancelacion).ConfigureAwait(false),
+                BaseConfirmacionVinculacion.SeleccionManual =>
+                    await SeleccionManualCoincideAsync(decision, cancelacion).ConfigureAwait(false),
+                _ => await EvidenciaDocumentalCoincideAsync(decision, cancelacion).ConfigureAwait(false)
+            };
             if (!evidenciaCoincide)
             {
                 decision.Resultado = ResultadoDecisionVinculacion.EvidenciaInsuficiente;
@@ -552,7 +676,8 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
                     cancelacion).ConfigureAwait(false))
             {
                 decision.Resultado = ResultadoDecisionVinculacion.ConflictoVigencia;
-                decision.MotivoResultado = "Existe una asignación superpuesta.";
+                decision.MotivoResultado = "Existe una asignación superpuesta. Si el código ya es de " +
+                    "otro trabajador, use la reasignación de marcador desde la Ficha de Personal.";
                 await GuardarResultadoAsync(decision, cancelacion).ConfigureAwait(false);
                 await transaccionSqlite.CommitAsync(cancelacion).ConfigureAwait(false);
                 return Resultado(decision);
@@ -574,6 +699,19 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
             decision.MotivoResultado = null;
             decision.ConfirmadaPor = autorizacion.Usuario;
             decision.ConfirmadaEn = DateTime.Now;
+
+            // Mismo patrón que la ficha de Personal (RegistrarMarcadorSiFalta): se registra
+            // al final, cuando todo lo demás ya pasó, para no dejar un código huérfano en el
+            // catálogo si la decisión terminaba rechazándose.
+            await marcadores
+                .AsegurarRegistradoAsync(
+                    decision.EquipoId,
+                    decision.Pin,
+                    "Registrado desde la vinculación biométrica",
+                    autorizacion.Usuario,
+                    cancelacion)
+                .ConfigureAwait(false);
+
             await contexto.SaveChangesAsync(cancelacion).ConfigureAwait(false);
             decision.AsignacionMarcadorId = asignacion.Id;
             await ConciliarIdentificacionesPendientesAsync(decision, asignacion, cancelacion).ConfigureAwait(false);
@@ -913,7 +1051,6 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
                 StringComparison.Ordinal)
             || !decision.ReferenciaEvidencia.StartsWith("USERU:", StringComparison.Ordinal)
             || decision.TrabajadorId is not { } trabajadorId
-            || decision.FechaInicio < DateOnly.FromDateTime(DateTime.Today)
             || decision.Conciliacion is null
             || decision.Conciliacion.VersionPoliticaIdentidad != VersionPoliticaIdentidad)
         {
@@ -962,6 +1099,68 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
         return CryptographicOperations.FixedTimeEquals(
             Encoding.ASCII.GetBytes(actual),
             Encoding.ASCII.GetBytes(decision.HuellaEvidencia));
+    }
+
+    private async Task<bool> SeleccionManualCoincideAsync(
+        DecisionVinculacionBiometrica decision,
+        CancellationToken cancelacion)
+    {
+        if (decision.BaseConfirmacion != BaseConfirmacionVinculacion.SeleccionManual
+            || decision.NaturalezaVigencia != NaturalezaVigenciaVinculacion.Declarada
+            || !string.Equals(
+                decision.CategoriaEvidencia,
+                BaseConfirmacionVinculacion.SeleccionManual.ToString(),
+                StringComparison.Ordinal)
+            || decision.TrabajadorId is not { } trabajadorId
+            || decision.Conciliacion is null
+            || decision.Conciliacion.VersionPoliticaIdentidad != VersionPoliticaIdentidad
+            || decision.EvidenciaVerificadaEn == default
+            || decision.EvidenciaVerificadaEn > DateTime.Now
+            || decision.EvidenciaExpiraEn <= DateTime.Now
+            || string.IsNullOrWhiteSpace(decision.ModificadoPor)
+            || !string.Equals(
+                decision.ReferenciaEvidencia,
+                $"MANUAL:{decision.Conciliacion.IdentificadorPublico:N}:{decision.Id}",
+                StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var identidad = await contexto.Trabajadores.AsNoTracking()
+            .Where(t => t.Id == trabajadorId)
+            .Select(t => new { t.TipoDocumentoId, t.NumeroDocumento })
+            .SingleOrDefaultAsync(cancelacion)
+            .ConfigureAwait(false);
+        if (identidad is null
+            || !await contexto.EquiposMarcador.AsNoTracking().AnyAsync(e =>
+                e.Id == decision.EquipoId
+                && e.PlantaId == decision.Conciliacion.PlantaId
+                && e.Activo, cancelacion).ConfigureAwait(false)
+            || !await TrabajadorVigenteEnPlantaAsync(
+                trabajadorId,
+                decision.Conciliacion.PlantaId,
+                decision.FechaInicio,
+                decision.FechaFin,
+                cancelacion).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        var actual = HuellaSeleccionManual(
+            decision.Conciliacion, decision, identidad.TipoDocumentoId, identidad.NumeroDocumento);
+        // Las decisiones creadas antes de esta corrección usaban DateTime.Now (Kind.Local)
+        // y el formato O incluía el desfase local. Se acepta esa huella ya persistida
+        // sin cambiar su evidencia ni relajar el resto de las comprobaciones.
+        var anterior = HuellaSeleccionManual(
+            decision.Conciliacion, decision, identidad.TipoDocumentoId, identidad.NumeroDocumento,
+            formatoAnterior: true);
+        var actualCoincide = CryptographicOperations.FixedTimeEquals(
+            Encoding.ASCII.GetBytes(actual),
+            Encoding.ASCII.GetBytes(decision.HuellaEvidencia));
+        var anteriorCoincide = CryptographicOperations.FixedTimeEquals(
+            Encoding.ASCII.GetBytes(anterior),
+            Encoding.ASCII.GetBytes(decision.HuellaEvidencia));
+        return actualCoincide || anteriorCoincide;
     }
 
     private async Task<bool> EvidenciaOperativaAmpliacionCoincideAsync(
@@ -1144,7 +1343,9 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
                 d.IndiceRegistro,
                 d.Pin,
                 d.TrabajadorId,
-                d.TrabajadorId is { } id ? documentos.GetValueOrDefault(id) : d.DocumentoOperativo,
+                d.BaseConfirmacion == BaseConfirmacionVinculacion.SeleccionManual
+                    ? d.DocumentoOperativo
+                    : d.TrabajadorId is { } id ? documentos.GetValueOrDefault(id) : d.DocumentoOperativo,
                 (BaseConfirmacionIdentidadBiometrica)(int)d.BaseConfirmacion,
                 (NaturalezaVigenciaBiometrica)(int)d.NaturalezaVigencia,
                 d.FechaInicio,
@@ -1194,6 +1395,31 @@ internal sealed class ServicioConfirmacionVinculacionBiometrica(
             $"PENDIENTE|{lote.HuellaRespaldo}|{lote.EquipoId}|{usuario.IndiceRegistro}|{usuario.Uid}|" +
             $"{usuario.Pin}|{documento}|{decision.FechaInicio:yyyyMMdd}|{decision.FechaFin:yyyyMMdd}|" +
             $"{lote.VersionPoliticaIdentidad}");
+
+    private static string HuellaSeleccionManual(
+        ConciliacionBiometrica lote,
+        DecisionVinculacionBiometrica decision,
+        long tipoDocumentoId,
+        string numeroDocumento,
+        bool formatoAnterior = false) =>
+        Hash(
+            $"MANUAL|{lote.HuellaRespaldo}|{lote.EquipoId}|{decision.IndiceRegistro}|{decision.UidRegistro}|" +
+            $"{decision.Pin}|{decision.TrabajadorId}|{tipoDocumentoId}|{numeroDocumento}|" +
+            $"{decision.FechaInicio:yyyyMMdd}|{decision.FechaFin:yyyyMMdd}|" +
+            $"{DateTime.SpecifyKind(decision.EvidenciaVerificadaEn, formatoAnterior ? DateTimeKind.Local : DateTimeKind.Unspecified):O}|" +
+            $"{decision.ModificadoPor}|{lote.VersionPoliticaIdentidad}");
+
+    private static bool RequiereIdentificacionManual(DecisionVinculacionBiometrica decision) =>
+        decision.Diagnosticos.Split(',', StringSplitOptions.RemoveEmptyEntries).Any(d =>
+            string.Equals(d, DiagnosticoConciliacionBiometrica.TrabajadorNoEncontrado.ToString(), StringComparison.Ordinal)
+            || string.Equals(d, DiagnosticoConciliacionBiometrica.DocumentoAusente.ToString(), StringComparison.Ordinal));
+
+    private static bool IntervalosSeSuperponen(
+        DateOnly inicioA,
+        DateOnly? finA,
+        DateOnly inicioB,
+        DateOnly? finB) =>
+        (finA is null || inicioB <= finA) && (finB is null || inicioA <= finB);
 
     private static bool EsConflicto(EstadoConciliacionBiometrica estado) => estado is
         EstadoConciliacionBiometrica.PinDuplicadoDentroDelEquipo

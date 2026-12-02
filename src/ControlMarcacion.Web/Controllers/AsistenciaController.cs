@@ -1,5 +1,6 @@
 using ControlMarcacion.Application.Asistencia;
 using ControlMarcacion.Application.Catalogos;
+using ControlMarcacion.Application.Comun;
 using ControlMarcacion.Application.Seguridad;
 using ControlMarcacion.Domain.Asistencia;
 using ControlMarcacion.Domain.Comun;
@@ -16,7 +17,10 @@ namespace ControlMarcacion.Web.Controllers;
 public sealed class AsistenciaController(
     IServicioCalculoTareo servicio,
     IServicioPeriodos periodos,
-    IServicioAjusteRefrigerio ajustesRefrigerio) : Controller
+    IServicioAjusteRefrigerio ajustesRefrigerio,
+    IServicioVersionesTareo versiones,
+    IServicioExportacionTareoHistorico exportacionHistorica,
+    IConsultaCatalogos catalogos) : Controller
 {
     /// <summary>Trabajadores por página del listado del tareo.</summary>
     /// <remarks>
@@ -67,6 +71,11 @@ public sealed class AsistenciaController(
             Busqueda = busqueda,
             Resultado = await servicio.ListarPorTrabajadorAsync(filtro, cancelacion).ConfigureAwait(false),
             Resumen = await servicio.ResumirAsync(filtro, cancelacion).ConfigureAwait(false),
+            // Solo en un periodo abierto: uno cerrado no se recalcula, y avisar de algo que no se
+            // puede hacer sería ruido. Es una consulta, no escribe nada.
+            Afectados = lista.Any(p => p.Id == seleccionado && p.EstaAbierto)
+                ? await servicio.DetectarAfectadosAsync(seleccionado.Value, cancelacion).ConfigureAwait(false)
+                : TareosAfectados.Ninguno,
             Liquidacion = await servicio
                 .LiquidarPeriodoAsync(seleccionado.Value, cancelacion)
                 .ConfigureAwait(false)
@@ -113,5 +122,192 @@ public sealed class AsistenciaController(
         }
 
         return RedirectToAction(nameof(Index), new { periodoId });
+    }
+
+    // ------------------------------------------------------------------
+    // Versiones finales (F5-B5): consulta, comparación y descarga
+    // ------------------------------------------------------------------
+
+    /// <summary>
+    /// Versiones finales congeladas de una planta y un periodo, y la comparación de dos de ellas.
+    /// </summary>
+    /// <remarks>
+    /// Solo lee las versiones congeladas: no recalcula el tareo ni consulta el padrón vivo, y no escribe. Cada
+    /// consulta valida el acceso a la planta en el servicio; aquí además se descarta una comparación cuyas
+    /// versiones no correspondan a la planta y el periodo elegidos.
+    /// </remarks>
+    [HttpGet]
+    public async Task<IActionResult> Versiones(
+        long? periodoId,
+        long? plantaId,
+        long? anterior,
+        long? nueva,
+        UnidadTiempoComparacion unidad,
+        int pagina,
+        CancellationToken cancelacion,
+        long? generada = null,
+        bool creada = false)
+    {
+        var listaPeriodos = await periodos.ListarAsync(incluirInactivos: false, cancelacion).ConfigureAwait(false);
+        var plantas = await catalogos.PlantasAsync(null, cancelacion).ConfigureAwait(false);
+
+        var periodo = periodoId ?? (listaPeriodos.Count > 0 ? listaPeriodos[0].Id : null);
+
+        // Con una sola planta visible no hay nada que elegir.
+        var planta = plantaId ?? (plantas.Count == 1 ? plantas[0].Id : null);
+
+        IReadOnlyList<VersionTareoResumen> lista = [];
+        ComparacionVersionesDto? comparacion = null;
+        VersionTareoResumen? versionGenerada = null;
+        AdvertenciasVersionTareo? advertencias = null;
+        var detalle = ResultadoPaginado.Vacio<ControlMarcacion.Domain.Asistencia.Versiones.DiferenciaDiaTareo>(
+            VersionesTareoVm.DiferenciasPorPagina);
+
+        if (planta is { } p && periodo is { } per)
+        {
+            try
+            {
+                lista = await versiones.ListarAsync(p, per, cancelacion).ConfigureAwait(false);
+
+                // Resultado de «Generar Excel final»: solo si la versión pertenece a la planta y el periodo elegidos.
+                if (generada is { } g && lista.FirstOrDefault(v => v.Id == g) is { } encontrada)
+                {
+                    versionGenerada = encontrada;
+                    advertencias = await versiones.AdvertenciasAsync(g, cancelacion).ConfigureAwait(false);
+                }
+
+                if (anterior is { } a && nueva is { } n)
+                {
+                    var resultado = await versiones.CompararAsync(a, n, cancelacion).ConfigureAwait(false);
+
+                    if (resultado.Anterior.PlantaId != p || resultado.Anterior.PeriodoId != per)
+                    {
+                        throw new ReglaNegocioException(
+                            "Las versiones elegidas no corresponden a la planta y el periodo seleccionados.");
+                    }
+
+                    comparacion = resultado;
+                    var diferencias = resultado.Comparacion.Diferencias;
+                    var paginaActual = Math.Max(pagina, 1);
+                    detalle = new ResultadoPaginado<ControlMarcacion.Domain.Asistencia.Versiones.DiferenciaDiaTareo>(
+                        [.. diferencias.Skip((paginaActual - 1) * VersionesTareoVm.DiferenciasPorPagina)
+                            .Take(VersionesTareoVm.DiferenciasPorPagina)],
+                        diferencias.Count,
+                        paginaActual,
+                        VersionesTareoVm.DiferenciasPorPagina);
+                }
+            }
+            catch (ReglaNegocioException excepcion)
+            {
+                TempData["Error"] = excepcion.Message;
+            }
+            catch (RecursoNoEncontradoException)
+            {
+                TempData["Error"] = "Una de las versiones elegidas no existe.";
+            }
+        }
+
+        return View(new VersionesTareoVm
+        {
+            Periodos = listaPeriodos,
+            Plantas = plantas,
+            PeriodoId = periodo,
+            PlantaId = planta,
+            Versiones = lista,
+            Anterior = comparacion?.Anterior.Id ?? anterior,
+            Nueva = comparacion?.Nueva.Id ?? nueva,
+            Unidad = unidad,
+            Comparacion = comparacion,
+            Detalle = detalle,
+            Generada = versionGenerada,
+            GeneradaEsNueva = creada,
+            Advertencias = advertencias
+        });
+    }
+
+    /// <summary>
+    /// Descarga el Excel histórico de una versión. El servicio valida el acceso a la planta, verifica la integridad
+    /// de lo guardado y arma el libro solo con datos congelados; aquí no se recalcula ni se escribe nada.
+    /// </summary>
+    [HttpGet]
+    public async Task<IActionResult> DescargarVersion(
+        long versionId,
+        long? periodoId,
+        long? plantaId,
+        CancellationToken cancelacion)
+    {
+        try
+        {
+            var archivo = await exportacionHistorica
+                .ExportarVersionAsync(versionId, User.Identity?.Name ?? "sistema", cancelacion)
+                .ConfigureAwait(false);
+
+            return File(
+                archivo.Contenido,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                archivo.NombreArchivo);
+        }
+        catch (RecursoNoEncontradoException)
+        {
+            return NotFound();
+        }
+        catch (ReglaNegocioException excepcion)
+        {
+            TempData["Error"] = excepcion.Message;
+            return RedirectToAction(nameof(Versiones), new { periodoId, plantaId });
+        }
+    }
+
+    /// <summary>
+    /// «Generar Excel final»: congela el tareo ya calculado de una planta y un periodo como la versión siguiente
+    /// —o devuelve la última si no hubo cambios materiales— y lleva a la pantalla desde donde se descarga su Excel.
+    /// </summary>
+    /// <remarks>
+    /// No recalcula: si el tareo no está al día el servicio lo rechaza y se pide recalcular. Los días pendientes no
+    /// bloquean; se congelan como están y se informan. El acceso por planta lo valida el servicio.
+    /// </remarks>
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> GenerarExcelFinal(
+        long periodoId,
+        long plantaId,
+        string? motivo,
+        CancellationToken cancelacion)
+    {
+        try
+        {
+            var existentes = await versiones.ListarAsync(plantaId, periodoId, cancelacion).ConfigureAwait(false);
+            var motivoLimpio = motivo?.Trim();
+
+            if (string.IsNullOrEmpty(motivoLimpio))
+            {
+                if (existentes.Count > 0)
+                {
+                    throw new ReglaNegocioException(
+                        "Indique qué cambió respecto de la versión anterior: queda como motivo de la nueva versión.");
+                }
+
+                motivoLimpio = "Primera versión final del periodo";
+            }
+
+            var resultado = await versiones.GenerarOReutilizarAsync(
+                    new GenerarVersionTareoRequest { PlantaId = plantaId, PeriodoId = periodoId, Motivo = motivoLimpio },
+                    User.Identity?.Name ?? "sistema",
+                    cancelacion)
+                .ConfigureAwait(false);
+
+            return RedirectToAction(
+                nameof(Versiones),
+                new { periodoId, plantaId, generada = resultado.Version.Id, creada = resultado.Creada });
+        }
+        catch (RecursoNoEncontradoException)
+        {
+            return NotFound();
+        }
+        catch (ReglaNegocioException excepcion)
+        {
+            TempData["Error"] = excepcion.Message;
+            return RedirectToAction(nameof(Versiones), new { periodoId, plantaId });
+        }
     }
 }

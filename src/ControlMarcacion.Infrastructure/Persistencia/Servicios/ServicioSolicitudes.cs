@@ -102,192 +102,320 @@ internal sealed class ServicioSolicitudes(
             .ToListAsync(cancelacion).ConfigureAwait(false);
     }
 
-    public async Task<long> GuardarCambioTurnoAsync(
-        GuardarCambioTurnoRequest solicitud,
-        string usuario,
-        CancellationToken cancelacion = default)
-    {
-        ArgumentNullException.ThrowIfNull(solicitud);
-        if (string.IsNullOrWhiteSpace(solicitud.Motivo) || solicitud.Motivo.Trim().Length < 5)
+    public Task<long> GuardarCambioTurnoAsync(
+        GuardarCambioTurnoRequest solicitud, string usuario, CancellationToken cancelacion = default) =>
+        contexto.EjecutarEscrituraSqliteAsync(async () =>
         {
-            throw new ReglaNegocioException("Indique un motivo de al menos 5 caracteres.");
-        }
-
-        var plantaId = await PlantaHistoricaAsync(solicitud.TrabajadorId, solicitud.FechaEfectiva, cancelacion)
-            .ConfigureAwait(false);
-        await GarantizarPlantaEnAlcanceAsync(plantaId, solicitud.TrabajadorId, cancelacion).ConfigureAwait(false);
-
-        if (!await contexto.PeriodosLaborales.AsNoTracking().AnyAsync(p =>
-                p.TrabajadorId == solicitud.TrabajadorId && p.FechaIngreso <= solicitud.FechaEfectiva
-                && (p.FechaCese == null || p.FechaCese >= solicitud.FechaEfectiva), cancelacion)
-            .ConfigureAwait(false))
-        {
-            throw new ReglaNegocioException("La fecha efectiva no pertenece a un vínculo laboral vigente.");
-        }
-
-        var periodo = await contexto.Periodos.AsNoTracking().FirstOrDefaultAsync(p =>
-            p.Activo && p.FechaInicio <= solicitud.FechaEfectiva && p.FechaFin >= solicitud.FechaEfectiva,
-            cancelacion).ConfigureAwait(false)
-            ?? throw new ReglaNegocioException("La fecha efectiva no pertenece a un periodo registrado.");
-        if (!periodo.EstaAbierto)
-        {
-            throw new PeriodoCerradoException(periodo.Codigo);
-        }
-
-        var turno = await contexto.Turnos.AsNoTracking().Include(t => t.PlantasHabilitadas)
-            .FirstOrDefaultAsync(t => t.Id == solicitud.TurnoId, cancelacion).ConfigureAwait(false)
-            ?? throw new RecursoNoEncontradoException("el turno", solicitud.TurnoId);
-        if (!turno.Activo || (turno.PlantasHabilitadas.Count > 0
-                              && turno.PlantasHabilitadas.All(p => p.PlantaId != plantaId)))
-        {
-            throw new ReglaNegocioException("El turno solicitado no está habilitado para la unidad de esa fecha.");
-        }
-
-        var aplicables = await contexto.AsignacionesTurno.AsNoTracking().Where(a =>
-            a.TrabajadorId == solicitud.TrabajadorId && a.FechaInicio <= solicitud.FechaEfectiva
-            && (a.FechaFin == null || a.FechaFin >= solicitud.FechaEfectiva))
-            .ToListAsync(cancelacion).ConfigureAwait(false);
-        var vigente = aplicables.Count == 1 ? aplicables[0] : throw new ReglaNegocioException(
-            aplicables.Count == 0 ? "El trabajador no tiene turno vigente en la fecha efectiva."
-                : "El trabajador tiene asignaciones de turno solapadas en la fecha efectiva.");
-        if (vigente.TurnoId == solicitud.TurnoId)
-        {
-            throw new ReglaNegocioException("El turno solicitado ya es el vigente para esa fecha.");
-        }
-
-        if (await contexto.SolicitudesCambioTurno.AnyAsync(s =>
-                s.TrabajadorId == solicitud.TrabajadorId && s.FechaEfectiva == solicitud.FechaEfectiva
-                && (s.Estado == EstadoSolicitud.Pendiente || s.Estado == EstadoSolicitud.Aprobada), cancelacion)
-            .ConfigureAwait(false))
-        {
-            throw new ReglaNegocioException("Ya existe una solicitud vigente para ese trabajador y fecha.");
-        }
-
-        var entidad = new SolicitudCambioTurno
-        {
-            TrabajadorId = solicitud.TrabajadorId,
-            FechaEfectiva = solicitud.FechaEfectiva,
-            TurnoSolicitadoId = solicitud.TurnoId,
-            TurnoAnteriorId = vigente.TurnoId,
-            CuadrillaAnteriorId = vigente.CuadrillaId,
-            Motivo = solicitud.Motivo.Trim(),
-            SolicitadoPorUsuario = usuario,
-            SolicitadoEn = DateTime.Now,
-            CreadoPor = usuario
-        };
-        await contexto.SolicitudesCambioTurno.AddAsync(entidad, cancelacion).ConfigureAwait(false);
-        await contexto.SaveChangesAsync(cancelacion).ConfigureAwait(false);
-        return entidad.Id;
-    }
-
-    public async Task ResolverCambioTurnoAsync(
-        long id,
-        bool aprueba,
-        string? motivo,
-        string usuario,
-        CancellationToken cancelacion = default)
-    {
-        if (!aprueba && string.IsNullOrWhiteSpace(motivo))
-        {
-            throw new ReglaNegocioException("Indique el motivo del rechazo.");
-        }
-
-        var solicitud = await contexto.SolicitudesCambioTurno
-            .FirstOrDefaultAsync(s => s.Id == id, cancelacion).ConfigureAwait(false)
-            ?? throw new RecursoNoEncontradoException("la solicitud de cambio de turno", id);
-        var plantaId = await PlantaHistoricaAsync(
-            solicitud.TrabajadorId, solicitud.FechaEfectiva, cancelacion).ConfigureAwait(false);
-        await GarantizarPlantaEnAlcanceAsync(plantaId, solicitud.TrabajadorId, cancelacion).ConfigureAwait(false);
-
-        if (solicitud.Estado != EstadoSolicitud.Pendiente)
-        {
-            throw new ReglaNegocioException("La solicitud ya fue resuelta y no admite una segunda decisión.");
-        }
-        if (string.Equals(solicitud.SolicitadoPorUsuario, usuario, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new ReglaNegocioException("Quien solicitó el cambio no puede aprobarlo ni rechazarlo.");
-        }
-
-        var periodo = await contexto.Periodos.FirstOrDefaultAsync(p =>
-            p.Activo && p.FechaInicio <= solicitud.FechaEfectiva && p.FechaFin >= solicitud.FechaEfectiva,
-            cancelacion).ConfigureAwait(false)
-            ?? throw new ReglaNegocioException("La fecha efectiva no pertenece a un periodo registrado.");
-        if (!periodo.EstaAbierto)
-        {
-            throw new PeriodoCerradoException(periodo.Codigo);
-        }
-
-        var vinculoVigente = await contexto.PeriodosLaborales.AsNoTracking().AnyAsync(p =>
-            p.TrabajadorId == solicitud.TrabajadorId
-            && p.FechaIngreso <= solicitud.FechaEfectiva
-            && (p.FechaCese == null || p.FechaCese >= solicitud.FechaEfectiva), cancelacion)
-            .ConfigureAwait(false);
-        if (!vinculoVigente)
-        {
-            throw new ReglaNegocioException("El vínculo laboral ya no cubre la fecha efectiva.");
-        }
-
-        var turnoSolicitadoValido = await contexto.Turnos.AsNoTracking()
-            .Include(t => t.PlantasHabilitadas)
-            .AnyAsync(t => t.Id == solicitud.TurnoSolicitadoId && t.Activo
-                           && (t.PlantasHabilitadas.Count == 0
-                               || t.PlantasHabilitadas.Any(p => p.PlantaId == plantaId)), cancelacion)
-            .ConfigureAwait(false);
-        if (!turnoSolicitadoValido)
-        {
-            throw new ReglaNegocioException(
-                "El turno solicitado dejó de estar activo o habilitado para la unidad.");
-        }
-
-        await using var transaccion = await contexto.Database.BeginTransactionAsync(cancelacion).ConfigureAwait(false);
-        if (aprueba)
-        {
-            var asignaciones = await contexto.AsignacionesTurno
-                .Where(a => a.TrabajadorId == solicitud.TrabajadorId)
-                .OrderBy(a => a.FechaInicio).ToListAsync(cancelacion).ConfigureAwait(false);
-            var vigentes = asignaciones.Where(a => a.EstaVigenteEn(solicitud.FechaEfectiva)).ToList();
-            if (vigentes.Count != 1)
+            ArgumentNullException.ThrowIfNull(solicitud);
+            if (string.IsNullOrWhiteSpace(solicitud.Motivo) || solicitud.Motivo.Trim().Length < 5)
             {
-                throw new ReglaNegocioException("La vigencia de turno cambió o está solapada; revise antes de aprobar.");
+                throw new ReglaNegocioException("Indique un motivo de al menos 5 caracteres.");
             }
 
-            var vigente = vigentes[0];
-            if (!vigente.Asigna(solicitud.TurnoAnteriorId, solicitud.CuadrillaAnteriorId))
+            var fecha = solicitud.FechaEfectiva;
+            var lote = await CargarProgramacionAsync(solicitud.TrabajadorId, fecha, fecha, cancelacion).ConfigureAwait(false);
+            var vigente = await ObtenerProgramacionAutorizadaAsync(lote, solicitud.TrabajadorId, fecha, cancelacion)
+                .ConfigureAwait(false);
+            ValidarProgramacionVigente(vigente);
+            ValidarTurnoAutorizable(lote, solicitud.TurnoId, vigente.PlantaId, fecha);
+            if (vigente.ExcepcionId is not null)
             {
-                throw new ReglaNegocioException(
-                    "El turno vigente cambió después de registrar la solicitud; anúlela y registre otra.");
+                throw new ReglaNegocioException(ProteccionExcepcionesTurno.Conflicto);
             }
 
-            AplicarExcepcionDeUnDia(
-                asignaciones, vigente, solicitud.FechaEfectiva, solicitud.TurnoSolicitadoId, usuario);
-            ValidadorVigencias.GarantizarLineaDeTiempoSana(asignaciones, "turno");
-            contexto.AsignacionesTurno.AddRange(asignaciones.Where(a => a.Id == 0));
-        }
+            if (vigente.AsignacionBase is not { } asignacion)
+            {
+                throw new ReglaNegocioException("El trabajador no tiene una asignación base vigente en la fecha efectiva.");
+            }
 
-        solicitud.Estado = aprueba ? EstadoSolicitud.Aprobada : EstadoSolicitud.Rechazada;
-        solicitud.ResueltoPorUsuario = usuario;
-        solicitud.ResueltoEn = DateTime.Now;
-        solicitud.MotivoResolucion = motivo?.Trim();
-        solicitud.ModificadoPor = usuario;
-        solicitud.Version++;
-        contexto.AfirmarAbierto(periodo);
+            if (vigente.TurnoId == solicitud.TurnoId)
+            {
+                throw new ReglaNegocioException("El turno solicitado ya es el vigente para esa fecha.");
+            }
 
+            if (await contexto.SolicitudesCambioTurno.AnyAsync(s =>
+                    s.TrabajadorId == solicitud.TrabajadorId && s.FechaEfectiva == fecha
+                    && (s.Estado == EstadoSolicitud.Pendiente || s.Estado == EstadoSolicitud.Aprobada), cancelacion)
+                .ConfigureAwait(false))
+            {
+                throw new ReglaNegocioException("Ya existe una solicitud vigente para ese trabajador y fecha.");
+            }
+
+            await AfirmarPeriodosExcepcionAsync(fecha, fecha, [], cancelacion).ConfigureAwait(false);
+            var entidad = new SolicitudCambioTurno
+            {
+                TrabajadorId = solicitud.TrabajadorId, FechaEfectiva = fecha, TurnoSolicitadoId = solicitud.TurnoId,
+                TurnoAnteriorId = vigente.TurnoId, CuadrillaAnteriorId = asignacion.CuadrillaId,
+                Motivo = solicitud.Motivo.Trim(), SolicitadoPorUsuario = usuario, SolicitadoEn = DateTime.Now, CreadoPor = usuario
+            };
+            contexto.SolicitudesCambioTurno.Add(entidad);
+            await contexto.SaveChangesAsync(cancelacion).ConfigureAwait(false);
+            return entidad.Id;
+        }, "registraba el cambio de turno", cancelacion);
+
+    public Task ResolverCambioTurnoAsync(
+        long id, bool aprueba, string? motivo, string usuario, CancellationToken cancelacion = default) =>
+        EjecutarDecisionTurnoAsync(async () =>
+        {
+            if (string.IsNullOrWhiteSpace(usuario) || (!aprueba && string.IsNullOrWhiteSpace(motivo)))
+            {
+                throw new ReglaNegocioException("Identifique al responsable de la decisión e indique el motivo si rechaza.");
+            }
+
+            var solicitud = await contexto.SolicitudesCambioTurno
+                .FirstOrDefaultAsync(s => s.Id == id, cancelacion).ConfigureAwait(false)
+                ?? throw new RecursoNoEncontradoException("la solicitud de cambio de turno", id);
+            var fecha = solicitud.FechaEfectiva;
+            var lote = await CargarProgramacionAsync(solicitud.TrabajadorId, fecha, fecha, cancelacion).ConfigureAwait(false);
+            var vigente = await ObtenerProgramacionAutorizadaAsync(lote, solicitud.TrabajadorId, fecha, cancelacion)
+                .ConfigureAwait(false);
+
+            if (solicitud.Estado != EstadoSolicitud.Pendiente)
+            {
+                throw new ReglaNegocioException("La solicitud ya fue resuelta y no admite una segunda decisión.");
+            }
+            if (string.Equals(solicitud.SolicitadoPorUsuario, usuario, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ReglaNegocioException("Quien solicitó el cambio no puede aprobarlo ni rechazarlo.");
+            }
+
+            ExcepcionTurno? excepcion = null;
+            IReadOnlyCollection<DateOnly> afectadas = [];
+            var ahora = DateTime.Now;
+            if (aprueba)
+            {
+                ValidarProgramacionVigente(vigente);
+                if (vigente.ExcepcionId is not null)
+                {
+                    throw new ReglaNegocioException(ProteccionExcepcionesTurno.Conflicto);
+                }
+
+                var asignacion = vigente.AsignacionBase;
+                // Las solicitudes colectivas anteriores a B4 solo recuerdan la cuadrilla.
+                if (asignacion is null || asignacion.CuadrillaId != solicitud.CuadrillaAnteriorId
+                    || (solicitud.CuadrillaAnteriorId is null || solicitud.TurnoAnteriorId is not null)
+                        && vigente.TurnoId != solicitud.TurnoAnteriorId
+                    || vigente.TurnoId == solicitud.TurnoSolicitadoId)
+                {
+                    throw new ReglaNegocioException(
+                        "La programación vigente cambió después de registrar la solicitud. Revise el cambio antes de aprobar.");
+                }
+
+                excepcion = new ExcepcionTurno
+                {
+                    TrabajadorId = solicitud.TrabajadorId, PeriodoLaboralId = vigente.PeriodoLaboralId!.Value,
+                    PlantaId = vigente.PlantaId, FechaInicio = fecha, FechaFin = fecha,
+                    TurnoId = solicitud.TurnoSolicitadoId, SolicitudOrigenId = solicitud.Id, AutorizadoPorUsuario = usuario,
+                    AutorizadoEn = ahora, MotivoAutorizacion = string.IsNullOrWhiteSpace(motivo) ? solicitud.Motivo : motivo.Trim(),
+                    CreadoPor = usuario
+                };
+                afectadas = await ValidarImpactoExcepcionAsync(lote, excepcion, cancelacion).ConfigureAwait(false);
+            }
+
+            var periodoId = await AfirmarPeriodosExcepcionAsync(fecha, fecha, afectadas, cancelacion).ConfigureAwait(false);
+            solicitud.Estado = aprueba ? EstadoSolicitud.Aprobada : EstadoSolicitud.Rechazada;
+            solicitud.ResueltoPorUsuario = usuario;
+            solicitud.ResueltoEn = ahora;
+            solicitud.MotivoResolucion = motivo?.Trim();
+            solicitud.ModificadoPor = usuario;
+            solicitud.Version++;
+            // El trigger exige que la solicitud ya esté aprobada al insertar la excepción.
+            await contexto.SaveChangesAsync(cancelacion).ConfigureAwait(false);
+
+            if (excepcion is not null)
+            {
+                contexto.ExcepcionesTurno.Add(excepcion);
+                await contexto.SaveChangesAsync(cancelacion).ConfigureAwait(false);
+                if (calculo is not null)
+                {
+                    await calculo.RecalcularJornadaAsync(periodoId, solicitud.TrabajadorId, fecha, usuario, cancelacion)
+                        .ConfigureAwait(false);
+                }
+            }
+            return true;
+        }, cancelacion);
+
+    public Task<ExcepcionTurnoVigenteDto?> ObtenerExcepcionVigenteAsync(
+        long trabajadorId, DateOnly fecha, CancellationToken cancelacion = default) =>
+        ResolvedorProgramacionEfectiva.EnLecturaAsync(contexto, async () =>
+        {
+            var lote = await CargarProgramacionAsync(trabajadorId, fecha, fecha, cancelacion).ConfigureAwait(false);
+            var vigente = lote.Resolver(trabajadorId, fecha);
+            if (vigente.ExcepcionId is null || !await alcance.PuedeVerPlantaAsync(vigente.PlantaId, cancelacion).ConfigureAwait(false))
+            {
+                return null;
+            }
+            var excepcion = lote.Excepciones(trabajadorId).SingleOrDefault(e => e.Id == vigente.ExcepcionId);
+            return excepcion is null ? null : new ExcepcionTurnoVigenteDto(
+                excepcion.Id, excepcion.Version, excepcion.TurnoId, excepcion.FechaInicio, excepcion.FechaFin);
+        }, cancelacion);
+
+    public Task<long> SustituirExcepcionTurnoAsync(
+        SustituirExcepcionTurnoRequest solicitud, string coordinador, CancellationToken cancelacion = default) =>
+        EjecutarDecisionTurnoAsync(async () =>
+        {
+            ArgumentNullException.ThrowIfNull(solicitud);
+            if (string.IsNullOrWhiteSpace(coordinador) || string.IsNullOrWhiteSpace(solicitud.Motivo)
+                || solicitud.Motivo.Trim().Length < 5)
+            {
+                throw new ReglaNegocioException("Indique el responsable y un motivo de sustitución de al menos 5 caracteres.");
+            }
+            if (solicitud.Version is null or < 0)
+            {
+                throw new ReglaNegocioException("Indique la versión vigente de la excepción que autoriza sustituir.");
+            }
+
+            var origen = await contexto.ExcepcionesTurno
+                .SingleOrDefaultAsync(e => e.Id == solicitud.ExcepcionId, cancelacion).ConfigureAwait(false)
+                ?? throw new RecursoNoEncontradoException("la excepción de turno", solicitud.ExcepcionId);
+            if (!await alcance.PuedeVerPlantaAsync(origen.PlantaId, cancelacion).ConfigureAwait(false))
+            {
+                throw new RecursoNoEncontradoException("la excepción de turno", solicitud.ExcepcionId);
+            }
+
+            if (origen.Estado != EstadoExcepcionTurno.Autorizada || origen.Version != solicitud.Version)
+            {
+                throw new ReglaNegocioException("La excepción ya cambió. Consulte su versión vigente y vuelva a autorizar.");
+            }
+            if (origen.TurnoId == solicitud.TurnoId)
+            {
+                throw new ReglaNegocioException("El turno solicitado ya es el de la excepción autorizada.");
+            }
+
+            var lote = await CargarProgramacionAsync(origen.TrabajadorId, origen.FechaInicio, origen.FechaFin, cancelacion)
+                .ConfigureAwait(false);
+            var nueva = new ExcepcionTurno
+            {
+                TrabajadorId = origen.TrabajadorId, PeriodoLaboralId = origen.PeriodoLaboralId, PlantaId = origen.PlantaId,
+                FechaInicio = origen.FechaInicio, FechaFin = origen.FechaFin, TurnoId = solicitud.TurnoId,
+                AutorizadoPorUsuario = coordinador, AutorizadoEn = DateTime.Now, MotivoAutorizacion = solicitud.Motivo.Trim(),
+                CreadoPor = coordinador, ReemplazaExcepcionId = origen.Id
+            };
+            var afectadas = await ValidarImpactoExcepcionAsync(lote, nueva, cancelacion).ConfigureAwait(false);
+            await AfirmarPeriodosExcepcionAsync(origen.FechaInicio, origen.FechaFin, afectadas, cancelacion)
+                .ConfigureAwait(false);
+
+            origen.Estado = EstadoExcepcionTurno.Sustituida;
+            origen.ModificadoPor = coordinador;
+            origen.Version++;
+            // El trigger exige que la fuente ya esté sustituida al insertar su sucesora.
+            await contexto.SaveChangesAsync(cancelacion).ConfigureAwait(false);
+            contexto.ExcepcionesTurno.Add(nueva);
+            await contexto.SaveChangesAsync(cancelacion).ConfigureAwait(false);
+            return nueva.Id;
+        }, cancelacion);
+
+    private async Task<T> EjecutarDecisionTurnoAsync<T>(Func<Task<T>> operacion, CancellationToken cancelacion)
+    {
         try
         {
-            await contexto.SaveChangesAsync(cancelacion).ConfigureAwait(false);
-            if (aprueba && calculo is not null)
-            {
-                await calculo.RecalcularJornadaAsync(
-                    periodo.Id, solicitud.TrabajadorId, solicitud.FechaEfectiva, usuario, cancelacion)
-                    .ConfigureAwait(false);
-            }
-            await transaccion.CommitAsync(cancelacion).ConfigureAwait(false);
+            return await contexto.EjecutarEscrituraSqliteAsync(operacion, "autorizaba la excepción de turno", cancelacion)
+                .ConfigureAwait(false);
         }
         catch (DbUpdateConcurrencyException)
         {
-            throw new ReglaNegocioException(
-                "Otra persona resolvió la solicitud o cerró el periodo mientras se aprobaba.");
+            throw new ReglaNegocioException("La solicitud o excepción cambió durante la decisión. No se guardó nada.");
         }
+        catch (DbUpdateException error) when (error.InnerException is Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 19 })
+        {
+            throw new ReglaNegocioException("La excepción dejó de ser compatible con sus vigencias. No se guardó nada.");
+        }
+    }
+
+    private Task<LoteProgramacionEfectiva> CargarProgramacionAsync(
+        long trabajadorId, DateOnly desde, DateOnly hasta, CancellationToken cancelacion) =>
+        new ResolvedorProgramacionEfectiva(contexto).CargarAsync([trabajadorId],
+            ProteccionExcepcionesTurno.Desplazar(desde, -2), ProteccionExcepcionesTurno.Desplazar(hasta, 2), cancelacion);
+
+    private async Task<ProgramacionEfectiva> ObtenerProgramacionAutorizadaAsync(
+        LoteProgramacionEfectiva lote, long trabajadorId, DateOnly fecha, CancellationToken cancelacion)
+    {
+        var vigente = lote.Resolver(trabajadorId, fecha);
+        if (vigente.PeriodoLaboralId is null || vigente.PlantaId == 0)
+        {
+            throw new ReglaNegocioException("La fecha no tiene vínculo laboral y unidad históricos únicos.");
+        }
+        await GarantizarPlantaEnAlcanceAsync(vigente.PlantaId, trabajadorId, cancelacion).ConfigureAwait(false);
+        return vigente;
+    }
+
+    private static void ValidarProgramacionVigente(ProgramacionEfectiva vigente)
+    {
+        if (vigente.Estado == EstadoProgramacionDiaria.ErrorConfiguracion)
+        {
+            throw new ReglaNegocioException(vigente.Diagnostico ?? "La programación vigente es ambigua.");
+        }
+    }
+
+    private static void ValidarTurnoAutorizable(LoteProgramacionEfectiva lote, long turnoId, long plantaId, DateOnly fecha)
+    {
+        if (!lote.Catalogo.Turnos.TryGetValue(turnoId, out var turno) || !turno.Activo
+            || (turno.PlantasHabilitadas.Count > 0 && turno.PlantasHabilitadas.All(p => p.PlantaId != plantaId))
+            || lote.Catalogo.VersionesVigentes(turnoId, fecha).Count != 1)
+        {
+            throw new ReglaNegocioException("El turno solicitado no está habilitado o carece de una versión histórica única.");
+        }
+    }
+
+    private async Task<IReadOnlyCollection<DateOnly>> ValidarImpactoExcepcionAsync(
+        LoteProgramacionEfectiva lote, ExcepcionTurno nueva, CancellationToken cancelacion)
+    {
+        var id = nueva.TrabajadorId;
+        var antes = lote.Excepciones(id).ToList();
+        var despues = antes.Where(e => e.Id != nueva.ReemplazaExcepcionId).Append(nueva).ToList();
+        var afectadas = new List<DateOnly>();
+        var plantas = await alcance.PlantasVisiblesAsync(cancelacion).ConfigureAwait(false);
+
+        for (var dia = ProteccionExcepcionesTurno.Desplazar(nueva.FechaInicio, -1).DayNumber;
+             dia <= ProteccionExcepcionesTurno.Desplazar(nueva.FechaFin, 1).DayNumber; dia++)
+        {
+            cancelacion.ThrowIfCancellationRequested();
+            var fecha = DateOnly.FromDayNumber(dia);
+            var actual = lote.Resolver(id, fecha);
+            if (fecha >= nueva.FechaInicio && fecha <= nueva.FechaFin)
+            {
+                ValidarTurnoAutorizable(lote, nueva.TurnoId, nueva.PlantaId, fecha);
+                var propuesta = lote.ResolverConExcepciones(id, fecha, despues);
+                if (actual.ExcepcionId != nueva.ReemplazaExcepcionId || actual.PeriodoLaboralId != nueva.PeriodoLaboralId
+                    || actual.PlantaId != nueva.PlantaId || propuesta.Estado == EstadoProgramacionDiaria.ErrorConfiguracion
+                    || propuesta.Origen != OrigenProgramacionEfectiva.Excepcion)
+                {
+                    throw new ReglaNegocioException("La excepción alcanza una vigencia incompatible o un solape autorizado.");
+                }
+            }
+
+            var previo = ProteccionExcepcionesTurno.Capturar(lote, id, fecha, antes);
+            var propuesto = ProteccionExcepcionesTurno.Capturar(lote, id, fecha, despues);
+            if (previo.CambioPropio(propuesto) || previo.CambioVecino(propuesto))
+            {
+                if (actual.PlantaId != 0 && plantas is not null && !plantas.Contains(actual.PlantaId))
+                {
+                    throw new ReglaNegocioException("El cambio de turno afecta una jornada fuera del alcance autorizado.");
+                }
+                afectadas.Add(fecha);
+            }
+        }
+        return afectadas;
+    }
+
+    private async Task<long> AfirmarPeriodosExcepcionAsync(DateOnly desde, DateOnly hasta,
+        IReadOnlyCollection<DateOnly> afectadas, CancellationToken cancelacion)
+    {
+        var inicio = ProteccionExcepcionesTurno.Desplazar(desde, -1);
+        var fin = ProteccionExcepcionesTurno.Desplazar(hasta, 1);
+        var periodos = await contexto.Periodos.Where(p => p.Activo && p.FechaInicio <= fin && p.FechaFin >= inicio)
+            .OrderBy(p => p.FechaInicio).ToListAsync(cancelacion).ConfigureAwait(false);
+        var deInicio = periodos.Where(p => p.Contiene(desde)).ToList();
+        if (deInicio.Count != 1)
+        {
+            throw new ReglaNegocioException("La fecha efectiva no pertenece a un periodo registrado único.");
+        }
+        foreach (var periodo in periodos.Where(p => (p.FechaInicio <= hasta && p.FechaFin >= desde)
+            || afectadas.Any(p.Contiene)))
+        {
+            contexto.AfirmarAbierto(periodo);
+        }
+        return deInicio[0].Id;
     }
 
     public async Task<IReadOnlyList<OpcionDto>> TurnosAsync(CancellationToken cancelacion = default) =>
@@ -617,6 +745,101 @@ internal sealed class ServicioSolicitudes(
         }
 
         return new ResultadoAprobacion(solicitud.Id, diasAcrear.Count, [], [], []);
+    }
+
+    public async Task<ResultadoJustificacionGrupal> JustificarGrupalAsync(
+        JustificarGrupalRequest solicitud,
+        string usuario,
+        CancellationToken cancelacion = default)
+    {
+        ArgumentNullException.ThrowIfNull(solicitud);
+
+        var trabajadorIds = solicitud.TrabajadorIds.Distinct().ToList();
+
+        if (trabajadorIds.Count == 0)
+        {
+            throw new ReglaNegocioException("Seleccione al menos un trabajador para justificar.");
+        }
+
+        if (solicitud.HoraFin <= solicitud.HoraInicio)
+        {
+            throw new ReglaNegocioException(
+                "La hora hasta la que llega la autorización debe ser posterior a la hora desde " +
+                "la que se reconoce el ingreso.");
+        }
+
+        var tipo = await contexto.TiposAusencia
+            .AsNoTracking()
+            .FirstOrDefaultAsync(t => t.Id == solicitud.TipoAusenciaId, cancelacion)
+            .ConfigureAwait(false)
+            ?? throw new RecursoNoEncontradoException("el tipo de ausencia", solicitud.TipoAusenciaId);
+
+        if (!tipo.EsPorHoras)
+        {
+            throw new ReglaNegocioException(
+                $"'{tipo.Nombre}' no se registra por horas: la justificación grupal solo aplica " +
+                "a un tipo cuya ventana —desde y hasta qué hora— se pueda indicar, como la " +
+                "movilidad empresarial autorizada.");
+        }
+
+        // GuardarAsync y AprobarAsync no abren transacción propia (cada uno hace un solo
+        // SaveChangesAsync), así que repetirlos aquí dentro de UNA transacción basta para que
+        // el grupo entero sea «todo o nada»: si cualquiera lanza, nada de lo anterior se
+        // confirma — EF revierte la transacción al descartarla sin haberla confirmado.
+        var estrategia = contexto.Database.CreateExecutionStrategy();
+
+        return await estrategia.ExecuteAsync(async () =>
+        {
+            await using var transaccion = await contexto.Database
+                .BeginTransactionAsync(cancelacion)
+                .ConfigureAwait(false);
+
+            var solicitudPorTrabajador = new Dictionary<long, long>();
+
+            foreach (var trabajadorId in trabajadorIds)
+            {
+                string? nombre = null;
+
+                try
+                {
+                    nombre = await contexto.Trabajadores
+                        .AsNoTracking()
+                        .Where(t => t.Id == trabajadorId)
+                        .Select(t => t.ApellidoPaterno + " " + t.ApellidoMaterno + ", " + t.Nombres)
+                        .FirstOrDefaultAsync(cancelacion)
+                        .ConfigureAwait(false)
+                        ?? $"trabajador #{trabajadorId}";
+
+                    var solicitudId = await GuardarAsync(
+                        new GuardarSolicitudRequest
+                        {
+                            TrabajadorId = trabajadorId,
+                            TipoAusenciaId = solicitud.TipoAusenciaId,
+                            FechaInicio = solicitud.Fecha,
+                            FechaFin = solicitud.Fecha,
+                            HoraInicio = solicitud.HoraInicio,
+                            HoraFin = solicitud.HoraFin,
+                            Observacion = solicitud.Motivo
+                        },
+                        usuario,
+                        cancelacion).ConfigureAwait(false);
+
+                    await AprobarAsync(solicitudId, usuario, cancelacion).ConfigureAwait(false);
+
+                    solicitudPorTrabajador[trabajadorId] = solicitudId;
+                }
+                catch (Exception excepcion) when (excepcion is ReglaNegocioException or RecursoNoEncontradoException)
+                {
+                    throw new ReglaNegocioException(
+                        $"No se justificó a nadie del grupo: {nombre ?? $"trabajador #{trabajadorId}"} " +
+                        $"no pudo justificarse el {solicitud.Fecha:dd/MM/yyyy}. {excepcion.Message}");
+                }
+            }
+
+            await transaccion.CommitAsync(cancelacion).ConfigureAwait(false);
+
+            return new ResultadoJustificacionGrupal(solicitudPorTrabajador);
+        }).ConfigureAwait(false);
     }
 
     public async Task RegistrarSustentoAsync(
@@ -1016,70 +1239,6 @@ internal sealed class ServicioSolicitudes(
         excepcion.InnerException?.Message.Contains(
             "UNIQUE constraint failed",
             StringComparison.OrdinalIgnoreCase) == true;
-
-    private static void AplicarExcepcionDeUnDia(
-        List<AsignacionTurno> asignaciones,
-        AsignacionTurno vigente,
-        DateOnly fecha,
-        long turnoId,
-        string usuario)
-    {
-        var inicioOriginal = vigente.FechaInicio;
-        var finOriginal = vigente.FechaFin;
-
-        if (inicioOriginal < fecha)
-        {
-            vigente.FechaFin = fecha.AddDays(-1);
-            vigente.ModificadoPor = usuario;
-            if (finOriginal is null || finOriginal > fecha)
-            {
-                asignaciones.Add(new AsignacionTurno
-                {
-                    TrabajadorId = vigente.TrabajadorId,
-                    TurnoId = vigente.TurnoId,
-                    CuadrillaId = vigente.CuadrillaId,
-                    FechaInicio = fecha.AddDays(1),
-                    FechaFin = finOriginal,
-                    CreadoPor = usuario
-                });
-            }
-        }
-        else if (finOriginal is null || finOriginal > fecha)
-        {
-            vigente.FechaInicio = fecha.AddDays(1);
-            vigente.ModificadoPor = usuario;
-        }
-        else
-        {
-            vigente.TurnoId = turnoId;
-            vigente.CuadrillaId = null;
-            vigente.ModificadoPor = usuario;
-            return;
-        }
-
-        asignaciones.Add(new AsignacionTurno
-        {
-            TrabajadorId = vigente.TrabajadorId,
-            TurnoId = turnoId,
-            FechaInicio = fecha,
-            FechaFin = fecha,
-            CreadoPor = usuario
-        });
-    }
-
-    private async Task<long> PlantaHistoricaAsync(
-        long trabajadorId,
-        DateOnly fecha,
-        CancellationToken cancelacion)
-    {
-        var plantas = await contexto.AsignacionesPlanta.AsNoTracking()
-            .Where(a => a.PeriodoLaboral!.TrabajadorId == trabajadorId && a.FechaInicio <= fecha
-                        && (a.FechaFin == null || a.FechaFin >= fecha))
-            .Select(a => a.PlantaId).ToListAsync(cancelacion).ConfigureAwait(false);
-        return plantas.Count == 1 ? plantas[0] : throw new ReglaNegocioException(
-            plantas.Count == 0 ? "El trabajador no tiene unidad vigente en la fecha efectiva."
-                : "El trabajador tiene unidades solapadas en la fecha efectiva.");
-    }
 
     private async Task GarantizarPlantaEnAlcanceAsync(
         long plantaId,

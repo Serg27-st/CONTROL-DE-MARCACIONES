@@ -189,11 +189,13 @@ public class F2_VentanaRefrigerio
 
     // F2-09 ------------------------------------------------------------
 
+    /// <summary>
+    /// Con refrigerio escalar sin ventana el motor también separa limpiamente 576 ordinarios
+    /// y 99 HE25: el escalar se resta del tramo ordinario primero, convención conservadora.
+    /// </summary>
     [Fact]
-    public void F2_09_turno_historico_sin_ventana_mantiene_comportamiento_escalar()
+    public void F2_09_turno_sin_ventana_separa_ordinarios_de_HE()
     {
-        // Mismo escenario que F1-DIU-07 pero explícitamente: la fuente DiuNuevo() no tiene
-        // ventana, así que el motor conserva el reparto previo (621 ordinarios, 54 HE25).
         var r = CalculadoraTareo.Calcular(F1_FixturesTurnos.Entrada(
             Miercoles, F1_FixturesTurnos.DiuNuevo(),
             marcaciones:
@@ -203,15 +205,21 @@ public class F2_VentanaRefrigerio
             ]));
 
         r.MinutosTrabajados.ShouldBe(675);
-        r.MinutosOrdinarios.ShouldBe(621);
-        r.MinutosExtra25.ShouldBe(54);
+        r.MinutosOrdinarios.ShouldBe(576);
+        r.MinutosExtra25.ShouldBe(99);
         r.MinutosExtra35.ShouldBe(0);
     }
 
     // F2-10 ------------------------------------------------------------
 
+    /// <summary>
+    /// Escalar y ventana dan el mismo reparto para una jornada que entra y sale dentro de
+    /// los extremos físicos del turno: la diferencia está en la observación y en cómo se
+    /// atribuye el refrigerio a los tramos nocturno/sábado cuando el día los cruza (ver F2-04,
+    /// F2-07 para esos casos). Para una jornada lineal L–V, el resultado numérico coincide.
+    /// </summary>
     [Fact]
-    public void F2_10_dos_versiones_con_distinto_refrigerio_dan_resultados_distintos()
+    public void F2_10_sin_ventana_y_con_ventana_coinciden_en_jornada_lineal()
     {
         var sinVentana = CalculadoraTareo.Calcular(F1_FixturesTurnos.Entrada(
             F1_FixturesTurnos.ViernesVigenciaHistorica,
@@ -231,8 +239,8 @@ public class F2_VentanaRefrigerio
                 new DateTime(2026, 12, 1, 19, 0, 0)
             ]));
 
-        sinVentana.MinutosOrdinarios.ShouldBe(621);
-        sinVentana.MinutosExtra25.ShouldBe(54);
+        sinVentana.MinutosOrdinarios.ShouldBe(576);
+        sinVentana.MinutosExtra25.ShouldBe(99);
         conVentana.MinutosOrdinarios.ShouldBe(576);
         conVentana.MinutosExtra25.ShouldBe(99);
     }
@@ -285,7 +293,7 @@ public class F2_VentanaRefrigerio
 
         r.TipoDiaNoLaborable.ShouldBe(TipoDiaNoLaborable.Feriado);
         r.MinutosTrabajados.ShouldBe(576);
-        r.MinutosOrdinarios.ShouldBe(576);
+        r.MinutosOrdinarios.ShouldBe(0); // GCA: feriado trabajado = todo HE100
         r.MinutosExtra25.ShouldBe(0);
         r.MinutosExtra35.ShouldBe(0);
     }

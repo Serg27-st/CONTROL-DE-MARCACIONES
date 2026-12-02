@@ -44,6 +44,12 @@ public sealed class CambioDeTurnoTests
 
     public CambioDeTurnoTests()
     {
+        repositorio.EjecutarCambioLaboralAsync(Arg.Any<Func<Task<int>>>(), Arg.Any<CancellationToken>())
+            .Returns(llamada => llamada.ArgAt<Func<Task<int>>>(0)());
+        repositorio.EjecutarCambioLaboralAsync(Arg.Any<Func<Task<bool>>>(), Arg.Any<CancellationToken>())
+            .Returns(llamada => llamada.ArgAt<Func<Task<bool>>>(0)());
+        repositorio.EjecutarCambioLaboralAsync(Arg.Any<Func<Task<long>>>(), Arg.Any<CancellationToken>())
+            .Returns(llamada => llamada.ArgAt<Func<Task<long>>>(0)());
         // Sin periodos cerrados salvo que el test los declare.
         periodos
             .ListarAsync(Arg.Any<bool>(), Arg.Any<CancellationToken>())
@@ -243,15 +249,16 @@ public sealed class CambioDeTurnoTests
     }
 
     /// <summary>
-    /// La cuadrilla rotó un día después de lo anotado: la noche se alarga.
+    /// Una fecha posterior con el mismo turno que ya rige ese día no cambia nada.
     /// </summary>
     /// <remarks>
-    /// Con el mismo turno y una fecha posterior, «desde esa fecha, ese turno» solo es
-    /// cierto si los días entre medio vuelven al turno anterior. Si se ignorara la fecha
-    /// —ese turno ya regía desde antes—, el lunes 20 seguiría calculándose de día.
+    /// Decisión de negocio (Fase 3): una corrección conserva las asignaciones posteriores y no
+    /// toca fechas fuera del intervalo afectado. Antes, «desde el 21, diurno» alargaba la noche
+    /// hasta el 20 y movía el inicio del diurno; ahora el diurno ya rige el 21 y no hay nada
+    /// que corregir. Para retrasar una rotación se corrige el turno de esos días por su fecha.
     /// </remarks>
     [Fact]
-    public async Task Si_rotaron_un_dia_despues_la_noche_se_alarga_hasta_el_dia_previo()
+    public async Task Un_turno_que_ya_rige_en_esa_fecha_no_cambia_las_asignaciones()
     {
         var trabajador = ConRotacionAnotada();
 
@@ -262,9 +269,10 @@ public sealed class CambioDeTurnoTests
 
         asignaciones.Count.ShouldBe(3);
         asignaciones[1].TurnoId.ShouldBe(Nocturno);
-        asignaciones[1].FechaFin.ShouldBe(LunesRotacion);
+        asignaciones[1].FechaFin.ShouldBe(LunesRotacion.AddDays(-1));
         asignaciones[2].TurnoId.ShouldBe(Diurno);
-        asignaciones[2].FechaInicio.ShouldBe(new DateOnly(2026, 7, 21));
+        asignaciones[2].FechaInicio.ShouldBe(LunesRotacion);
+        asignaciones.ShouldAllBe(a => a.ModificadoPor == null);
     }
 
     /// <summary>
@@ -302,40 +310,122 @@ public sealed class CambioDeTurnoTests
     }
 
     /// <summary>
-    /// Una fecha que se comería entera la asignación anterior se rechaza sin tocar nada.
+    /// Corregir desde el inicio de una asignación anterior sustituye solo su turno y conserva lo posterior.
     /// </summary>
     /// <remarks>
-    /// Borrar un tramo de la historia de rotaciones desde la ficha sería perderlo sin
-    /// rastro. Con varias rotaciones sin anotar se registran una por una, en orden.
+    /// Antes se rechazaba («desaparecería entera») porque la fecha movía la frontera de la
+    /// vigente hacia atrás y se comía la anterior. Con la corrección acotada al intervalo no
+    /// se borra nada: el tramo conserva sus fechas, cambia de turno y la bitácora guarda el anterior.
     /// </remarks>
     [Fact]
-    public async Task Una_fecha_que_borraria_la_asignacion_anterior_se_rechaza()
+    public async Task Corregir_desde_el_inicio_de_una_anterior_sustituye_su_turno_sin_tocar_lo_posterior()
     {
         var trabajador = ConRotacionAnotada();
 
-        var error = await Should.ThrowAsync<ReglaNegocioException>(() =>
-            Servicio(trabajador).ActualizarAsync(
-                Solicitud(Diurno, desde: InicioNoche), "coordinador", CancellationToken.None));
+        await Servicio(trabajador).ActualizarAsync(
+            Solicitud(Sabatino, desde: InicioNoche), "coordinador", CancellationToken.None);
 
-        error.Message.ShouldContain("desaparecería entera");
-        Ordenadas(trabajador)[1].FechaFin.ShouldBe(LunesRotacion.AddDays(-1));
-        await repositorio.DidNotReceive().GuardarCambiosAsync(Arg.Any<CancellationToken>());
+        var asignaciones = Ordenadas(trabajador);
+
+        asignaciones.Count.ShouldBe(3);
+        asignaciones[1].TurnoId.ShouldBe(Sabatino);
+        asignaciones[1].FechaInicio.ShouldBe(InicioNoche);
+        asignaciones[1].FechaFin.ShouldBe(LunesRotacion.AddDays(-1));
+        asignaciones[1].ModificadoPor.ShouldBe("coordinador");
+        asignaciones[2].TurnoId.ShouldBe(Diurno);
+        asignaciones[2].FechaInicio.ShouldBe(LunesRotacion);
+        asignaciones[2].ModificadoPor.ShouldBeNull();
+        await repositorio.Received().GuardarCambiosAsync(Arg.Any<CancellationToken>());
     }
 
     /// <summary>
-    /// Atrasar el inicio del turno sin un turno anterior que cubra los días se rechaza.
+    /// Un turno que ya rige desde antes en esa fecha no cambia nada (antes se rechazaba).
     /// </summary>
     [Fact]
-    public async Task Atrasar_el_inicio_sin_turno_anterior_dejaria_dias_sin_turno_y_se_rechaza()
+    public async Task Repetir_el_turno_vigente_con_una_fecha_posterior_a_su_inicio_no_cambia_nada()
     {
         var trabajador = Obrero(Diurno);
 
-        var error = await Should.ThrowAsync<ReglaNegocioException>(() =>
-            Servicio(trabajador).ActualizarAsync(
-                Solicitud(Diurno, desde: LunesRotacion), "coordinador", CancellationToken.None));
+        await Servicio(trabajador).ActualizarAsync(
+            Solicitud(Diurno, desde: LunesRotacion), "coordinador", CancellationToken.None);
 
-        error.Message.ShouldContain("quedarían sin turno");
-        trabajador.AsignacionesTurno.Single().FechaInicio.ShouldBe(new DateOnly(2020, 1, 1));
+        var unica = trabajador.AsignacionesTurno.ShouldHaveSingleItem();
+        unica.FechaInicio.ShouldBe(new DateOnly(2020, 1, 1));
+        unica.FechaFin.ShouldBeNull();
+        unica.ModificadoPor.ShouldBeNull();
+    }
+
+    /// <summary>
+    /// C5: una programación futura no se pisa; el hueco anterior se llena solo hasta el día previo.
+    /// </summary>
+    [Fact]
+    public async Task Una_fecha_en_un_hueco_anterior_a_una_asignacion_futura_no_la_sobrescribe()
+    {
+        var trabajador = new Trabajador
+        {
+            Id = 7, TipoDocumentoId = 1, NumeroDocumento = "44444448", ApellidoPaterno = "FUTURO",
+            ApellidoMaterno = "PRUEBA", Nombres = "OBRERO", Sexo = Sexo.Masculino, EmpresaId = 2,
+            TipoPlanilla = TipoPlanilla.Obrero, PlantaId = 3, PuestoId = 1, FechaIngreso = new DateOnly(2020, 1, 1)
+        };
+        trabajador.AsignacionesTurno.Add(new AsignacionTurno { TurnoId = Diurno, FechaInicio = new DateOnly(2026, 12, 1) });
+        trabajador.AbrirVinculo("semilla");
+
+        await Servicio(trabajador).ActualizarAsync(
+            Solicitud(Nocturno, desde: new DateOnly(2026, 11, 6)), "coordinador", CancellationToken.None);
+
+        var asignaciones = Ordenadas(trabajador);
+        asignaciones.Count.ShouldBe(2);
+        asignaciones[0].TurnoId.ShouldBe(Nocturno);
+        asignaciones[0].FechaInicio.ShouldBe(new DateOnly(2026, 11, 6));
+        asignaciones[0].FechaFin.ShouldBe(new DateOnly(2026, 11, 30));
+        asignaciones[1].TurnoId.ShouldBe(Diurno);
+        asignaciones[1].FechaInicio.ShouldBe(new DateOnly(2026, 12, 1));
+        asignaciones[1].FechaFin.ShouldBeNull();
+        asignaciones[1].ModificadoPor.ShouldBeNull();
+    }
+
+    /// <summary>
+    /// C4: una corrección dentro de la anterior con otro turno no se extiende sobre la vigente.
+    /// </summary>
+    [Fact]
+    public async Task Una_correccion_dentro_de_la_anterior_con_otro_turno_conserva_la_vigente()
+    {
+        var trabajador = ConRotacionAnotada();
+        var fecha = InicioNoche.AddDays(2);
+
+        await Servicio(trabajador).ActualizarAsync(
+            Solicitud(Sabatino, desde: fecha), "coordinador", CancellationToken.None);
+
+        var asignaciones = Ordenadas(trabajador);
+        asignaciones.Count.ShouldBe(4);
+        asignaciones[1].TurnoId.ShouldBe(Nocturno);
+        asignaciones[1].FechaFin.ShouldBe(fecha.AddDays(-1));
+        asignaciones[2].TurnoId.ShouldBe(Sabatino);
+        asignaciones[2].FechaInicio.ShouldBe(fecha);
+        asignaciones[2].FechaFin.ShouldBe(LunesRotacion.AddDays(-1));
+        asignaciones[3].TurnoId.ShouldBe(Diurno);
+        asignaciones[3].FechaInicio.ShouldBe(LunesRotacion);
+        asignaciones[3].ModificadoPor.ShouldBeNull();
+    }
+
+    /// <summary>
+    /// C3: si lo que sigue pegado ya es del turno pedido, la corrección adelanta su inicio y no fragmenta.
+    /// </summary>
+    [Fact]
+    public async Task Una_correccion_pegada_a_una_asignacion_del_mismo_turno_no_la_fragmenta()
+    {
+        var trabajador = ConRotacionAnotada();
+
+        await Servicio(trabajador).ActualizarAsync(
+            Solicitud(Diurno, desde: LunesRotacion.AddDays(-2)), "coordinador", CancellationToken.None);
+
+        var asignaciones = Ordenadas(trabajador);
+        asignaciones.Count.ShouldBe(3);
+        asignaciones[1].TurnoId.ShouldBe(Nocturno);
+        asignaciones[1].FechaFin.ShouldBe(LunesRotacion.AddDays(-3));
+        asignaciones[2].TurnoId.ShouldBe(Diurno);
+        asignaciones[2].FechaInicio.ShouldBe(LunesRotacion.AddDays(-2));
+        asignaciones[2].FechaFin.ShouldBeNull();
     }
 
     [Fact]

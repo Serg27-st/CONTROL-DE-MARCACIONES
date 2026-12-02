@@ -76,7 +76,8 @@ public sealed class FaltaMasivaPorArchivoSinCargarTests : IDisposable
             new LectorMarcadorAutomatico(
                 new LectorTxtZkteco(configuracion), new LectorRespaldoZkteco(configuracion)),
             configuracion,
-            new ServicioEquipos(contexto));
+            new ServicioEquipos(contexto),
+            new AlcanceSinRestriccion());
 
         calculo = new ServicioCalculoTareo(contexto, new AlcanceSinRestriccion(), importacion, NullLogger<ServicioCalculoTareo>.Instance);
     }

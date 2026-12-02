@@ -60,7 +60,8 @@ public sealed class AtomicidadImportacionAcceptanceTests : IDisposable
             contexto,
             fuente,
             opcionesMarcador,
-            new ServicioEquipos(contexto));
+            new ServicioEquipos(contexto),
+            new AlcanceSinRestriccion());
     }
 
     public void Dispose()

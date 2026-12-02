@@ -1,0 +1,415 @@
+@model VersionesTareoVm
+@using System.Globalization
+@using ControlMarcacion.Domain.Asistencia.Versiones
+@{
+    ViewData["Title"] = "Versiones finales del tareo";
+
+    var cultura = CultureInfo.CurrentCulture;
+    var comparacion = Model.Comparacion;
+    var detalle = Model.Detalle;
+
+    string Cantidad(int valor, UnidadTareo unidad, bool conSigno = false) =>
+        EtiquetasComparacionTareo.Cantidad(valor, unidad, Model.Unidad, conSigno);
+}
+
+<div class="titulo-pagina">
+    <h1>Versiones finales del tareo</h1>
+    <a class="boton boton-secundario" asp-action="Index" asp-route-periodoId="@Model.PeriodoId">Volver al tareo</a>
+</div>
+
+<p class="texto-suave">
+    Fotografías del tareo que no cambian. Esta pantalla solo las consulta y las compara: no recalcula el tareo de
+    trabajo ni modifica ninguna versión.
+</p>
+
+<div class="tarjeta tarjeta-filtros">
+    <form method="get" asp-action="Versiones" class="barra-filtros">
+        <div class="campo campo-filtro campo-filtro-ancho">
+            <label for="periodoId">Periodo</label>
+            <select id="periodoId" name="periodoId" class="select-buscable">
+                @foreach (var p in Model.Periodos)
+                {
+                    <option value="@p.Id" selected="@(Model.PeriodoId == p.Id)">
+                        @p.Codigo — @p.Nombre
+                    </option>
+                }
+            </select>
+        </div>
+
+        <div class="campo campo-filtro campo-filtro-ancho">
+            <label for="plantaId">Planta</label>
+            <select id="plantaId" name="plantaId" class="select-buscable">
+                @if (Model.PlantaId is null)
+                {
+                    <option value="">Elija una planta</option>
+                }
+                @foreach (var pl in Model.Plantas)
+                {
+                    <option value="@pl.Id" selected="@(Model.PlantaId == pl.Id)">@pl.Nombre</option>
+                }
+            </select>
+        </div>
+
+        <div class="barra-filtros-acciones">
+            <button type="submit" class="boton boton-primario">Ver versiones</button>
+        </div>
+    </form>
+</div>
+
+@if (!Model.HayPlantaYPeriodo)
+{
+    <div class="tarjeta">
+        <div class="sin-resultados">Elija un periodo y una planta para ver sus versiones finales.</div>
+    </div>
+    return;
+}
+
+@if (Model.Generada is { } generada)
+{
+    var advertencias = Model.Advertencias;
+    <div class="aviso @(advertencias is { Hay: true } ? "aviso-alerta" : "aviso-exito")" role="status">
+        <strong>
+            @if (Model.GeneradaEsNueva)
+            {
+                <text>Se generó la versión v@(generada.Numero) del tareo final.</text>
+            }
+            else
+            {
+                <text>El tareo no cambió desde la versión v@(generada.Numero): se reutiliza, no se creó una nueva.</text>
+            }
+        </strong>
+        <div>
+            Periodo @generada.PeriodoCodigo · Planta @generada.PlantaNombre · Versión v@(generada.Numero)
+            · validada @generada.ValidadaEn.ToString("dd/MM/yyyy HH:mm", cultura) por @generada.ValidadaPor
+        </div>
+        @if (advertencias is { Hay: true })
+        {
+            <div>
+                <strong>Advertencias.</strong> Se congeló la situación real; nada de esto se dio por autorizado ni por resuelto:
+                <ul>
+                    @if (advertencias.DiasPendientes > 0)
+                    {
+                        <li>
+                            @advertencias.DiasPendientes.ToString("N0", cultura) día(s) pendientes
+                            (por validar: @advertencias.DiasPendientesValidacion, incompletos: @advertencias.DiasIncompletos,
+                            con incidencia: @advertencias.DiasConIncidencia). Un día pendiente no es una falta confirmada.
+                        </li>
+                    }
+                    @if (advertencias.DiasFaltaSinConfirmar > 0)
+                    {
+                        <li>@advertencias.DiasFaltaSinConfirmar.ToString("N0", cultura) falta(s) calculada(s) que aún requieren validación.</li>
+                    }
+                    @if (advertencias.TrabajadoresSinMarcaciones > 0)
+                    {
+                        <li>@advertencias.TrabajadoresSinMarcaciones.ToString("N0", cultura) trabajador(es) sin ninguna marcación en el periodo.</li>
+                    }
+                </ul>
+                Resuélvalas en <a asp-controller="Incidencias" asp-action="Index">Incidencias</a> y vuelva a generar:
+                si cambia el resultado nacerá la versión siguiente.
+            </div>
+        }
+        <div>
+            <a class="boton boton-primario" asp-action="DescargarVersion" asp-route-versionId="@generada.Id"
+               asp-route-periodoId="@Model.PeriodoId" asp-route-plantaId="@Model.PlantaId">Descargar Excel v@(generada.Numero)</a>
+        </div>
+    </div>
+}
+
+<div class="tarjeta">
+    <form method="post" asp-action="GenerarExcelFinal" class="barra-filtros">
+        <input type="hidden" name="periodoId" value="@Model.PeriodoId" />
+        <input type="hidden" name="plantaId" value="@Model.PlantaId" />
+        <div class="campo campo-filtro campo-filtro-ancho">
+            <label for="motivo">
+                Motivo de la versión @(Model.Versiones.Count == 0 ? "(opcional en la primera)" : "(qué cambió)")
+            </label>
+            <input id="motivo" name="motivo" type="text" maxlength="500"
+                   placeholder="@(Model.Versiones.Count == 0 ? "Primera versión final del periodo" : "Ej.: se corrigieron las incidencias y se recalculó")" />
+        </div>
+        <div class="barra-filtros-acciones">
+            <button type="submit" class="boton boton-primario">Generar Excel final</button>
+        </div>
+    </form>
+    <p class="texto-suave">
+        Congela el tareo ya calculado de esta planta y periodo. No recalcula: si el tareo no está al día se le pedirá
+        recalcular antes. Los días pendientes no impiden generarlo; se informan. Si no hubo cambios desde la última
+        versión se reutiliza esa; si los hubo, se crea la siguiente y se conservan las anteriores.
+    </p>
+</div>
+
+<div class="tarjeta">
+    @if (Model.Versiones.Count == 0)
+    {
+        <div class="sin-resultados">
+            Esta planta todavía no tiene versiones finales en este periodo.
+        </div>
+    }
+    else
+    {
+        <div class="tabla-contenedor">
+            <table class="tabla">
+                <thead>
+                    <tr>
+                        <th class="col-numero">Versión</th>
+                        <th>Validada</th>
+                        <th>Usuario</th>
+                        <th>Motivo</th>
+                        <th class="col-numero">Trabajadores</th>
+                        <th class="col-numero">Días</th>
+                        <th>Autorización de pendientes</th>
+                        <th>Estado</th>
+                        <th>Excel</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var v in Model.Versiones)
+                    {
+                        <tr>
+                            <td class="col-numero"><strong>v@(v.Numero)</strong></td>
+                            <td class="celda-fecha">@v.ValidadaEn.ToString("dd/MM/yyyy HH:mm", cultura)</td>
+                            <td>@v.ValidadaPor</td>
+                            <td>@v.Motivo</td>
+                            <td class="col-numero">@v.Trabajadores.ToString("N0", cultura)</td>
+                            <td class="col-numero">@v.Dias.ToString("N0", cultura)</td>
+                            <td>
+                                @if (v.PendientesAutorizados == 0)
+                                {
+                                    @* 0 = nadie los autorizó; NO dice que el periodo no tenga días pendientes. *@
+                                    <span class="texto-suave">Sin autorizar</span>
+                                    <br /><small class="texto-suave">No significa que no haya incidencias: vea las advertencias y la hoja Trazabilidad del Excel.</small>
+                                }
+                                else
+                                {
+                                    <span class="etiqueta etiqueta-incompleto">@v.PendientesAutorizados día(s) autorizados</span>
+                                    <br /><small class="texto-suave">@v.MotivoAutorizacion</small>
+                                }
+                            </td>
+                            <td>
+                                @* La entrega a Planillas no se gestiona en el sistema (módulo B6 descartado): la
+                                   pantalla solo dice cuál es la última versión validada. *@
+                                @if (v.Numero == Model.UltimoNumero)
+                                {
+                                    <span class="etiqueta etiqueta-puntual">Última validada</span>
+                                }
+                            </td>
+                            <td>
+                                <a class="boton boton-secundario" asp-action="DescargarVersion"
+                                   asp-route-versionId="@v.Id" asp-route-periodoId="@Model.PeriodoId"
+                                   asp-route-plantaId="@Model.PlantaId">Descargar</a>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        <p class="texto-suave">
+            La descarga verifica la integridad de la versión antes de generar el libro; si lo guardado no coincide con
+            sus huellas, no se entrega ningún archivo.
+        </p>
+    }
+</div>
+
+@if (Model.Versiones.Count >= 2)
+{
+    <div class="tarjeta tarjeta-filtros">
+        <form method="get" asp-action="Versiones" class="barra-filtros">
+            <input type="hidden" name="periodoId" value="@Model.PeriodoId" />
+            <input type="hidden" name="plantaId" value="@Model.PlantaId" />
+
+            <div class="campo campo-filtro">
+                <label for="anterior">Comparar</label>
+                <select id="anterior" name="anterior">
+                    @foreach (var v in Model.Versiones.OrderBy(x => x.Numero))
+                    {
+                        <option value="@v.Id" selected="@(Model.Anterior == v.Id)">v@(v.Numero) · @v.ValidadaEn.ToString("dd/MM/yyyy HH:mm", cultura)</option>
+                    }
+                </select>
+            </div>
+
+            <div class="campo campo-filtro">
+                <label for="nueva">con</label>
+                <select id="nueva" name="nueva">
+                    @foreach (var v in Model.Versiones.OrderBy(x => x.Numero))
+                    {
+                        <option value="@v.Id" selected="@(Model.Nueva == v.Id || (Model.Nueva is null && v.Numero == Model.UltimoNumero))">v@(v.Numero) · @v.ValidadaEn.ToString("dd/MM/yyyy HH:mm", cultura)</option>
+                    }
+                </select>
+            </div>
+
+            <div class="campo campo-filtro">
+                <label for="unidad">Tiempo en</label>
+                <select id="unidad" name="unidad">
+                    <option value="0" selected="@(Model.Unidad == UnidadTiempoComparacion.Minutos)">Minutos</option>
+                    <option value="1" selected="@(Model.Unidad == UnidadTiempoComparacion.Horas)">Horas</option>
+                </select>
+            </div>
+
+            <div class="barra-filtros-acciones">
+                <button type="submit" class="boton boton-primario">Comparar</button>
+            </div>
+        </form>
+    </div>
+}
+
+@if (comparacion is not null)
+{
+    var c = comparacion.Comparacion;
+
+    <div class="titulo-pagina">
+        <h2>v@(comparacion.Anterior.Numero) → v@(comparacion.Nueva.Numero)</h2>
+        <span class="texto-suave">
+            Anterior validada el @comparacion.Anterior.ValidadaEn.ToString("dd/MM/yyyy HH:mm", cultura)
+            · nueva validada el @comparacion.Nueva.ValidadaEn.ToString("dd/MM/yyyy HH:mm", cultura)
+        </span>
+    </div>
+
+    @if (c.SinDiferencias)
+    {
+        <div class="tarjeta">
+            <div class="sin-resultados">
+                Las dos versiones dicen exactamente lo mismo: no hay diferencias en el padrón, en los días ni en
+                ningún resultado.
+            </div>
+        </div>
+    }
+    else
+    {
+        <div class="tarjeta">
+            <p>
+                <strong>@c.Altas.Count</strong> alta(s) y <strong>@c.Bajas.Count</strong> baja(s) del padrón ·
+                <strong>@c.DiasAgregados.Count</strong> día(s) agregado(s) y <strong>@c.DiasRetirados.Count</strong>
+                retirado(s) · <strong>@c.Diferencias.Count</strong> diferencia(s) por día y concepto.
+            </p>
+        </div>
+
+        @if (c.Altas.Count > 0 || c.Bajas.Count > 0)
+        {
+            <div class="tarjeta">
+                <h3>Padrón</h3>
+                <ul>
+                    @foreach (var id in c.Altas)
+                    {
+                        <li><span class="etiqueta etiqueta-puntual">Alta</span> @Model.NombreTrabajador(id)</li>
+                    }
+                    @foreach (var id in c.Bajas)
+                    {
+                        <li><span class="etiqueta etiqueta-falta">Baja</span> @Model.NombreTrabajador(id)</li>
+                    }
+                </ul>
+            </div>
+        }
+
+        @if (c.Acumuladas.Count > 0)
+        {
+            <div class="tarjeta">
+                <h3>Total del periodo por trabajador</h3>
+                <p class="texto-suave">
+                    Minutos o horas según la elección; los días y las marcaciones son conteos. Incluye altas y bajas.
+                </p>
+                <div class="tabla-contenedor">
+                    <table class="tabla">
+                        <thead>
+                            <tr>
+                                <th>Trabajador</th>
+                                <th>Concepto</th>
+                                <th class="col-numero">v@(comparacion.Anterior.Numero)</th>
+                                <th class="col-numero">v@(comparacion.Nueva.Numero)</th>
+                                <th class="col-numero">Diferencia</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var a in c.Acumuladas)
+                            {
+                                <tr>
+                                    <td class="celda-trabajador"><strong>@Model.NombreTrabajador(a.TrabajadorId)</strong></td>
+                                    <td>@EtiquetasComparacionTareo.ConceptoAcumulado(a.Concepto)</td>
+                                    <td class="col-numero">@Cantidad(a.Antes, a.Unidad)</td>
+                                    <td class="col-numero">@Cantidad(a.Despues, a.Unidad)</td>
+                                    <td class="col-numero @(a.Delta > 0 ? "cifra-alerta" : "")">@Cantidad(a.Delta, a.Unidad, conSigno: true)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        }
+
+        @if (c.DiasAgregados.Count > 0 || c.DiasRetirados.Count > 0)
+        {
+            <div class="tarjeta">
+                <h3>Días que existen en una sola versión</h3>
+                <div class="tabla-contenedor">
+                    <table class="tabla">
+                        <thead>
+                            <tr><th>Trabajador</th><th>Fecha</th><th>Situación</th></tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var d in c.DiasAgregados)
+                            {
+                                <tr>
+                                    <td>@Model.NombreTrabajador(d.TrabajadorId)</td>
+                                    <td class="celda-fecha">@d.Fecha.ToString("dd/MM/yyyy", cultura)</td>
+                                    <td><span class="etiqueta etiqueta-puntual">Solo en v@(comparacion.Nueva.Numero)</span></td>
+                                </tr>
+                            }
+                            @foreach (var d in c.DiasRetirados)
+                            {
+                                <tr>
+                                    <td>@Model.NombreTrabajador(d.TrabajadorId)</td>
+                                    <td class="celda-fecha">@d.Fecha.ToString("dd/MM/yyyy", cultura)</td>
+                                    <td><span class="etiqueta etiqueta-falta">Solo en v@(comparacion.Anterior.Numero)</span></td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        }
+
+        @if (detalle.TotalElementos > 0)
+        {
+            <div class="tarjeta">
+                <h3>Detalle por trabajador, fecha y concepto</h3>
+                <div class="tabla-contenedor">
+                    <table class="tabla">
+                        <thead>
+                            <tr>
+                                <th>Trabajador</th>
+                                <th>Fecha</th>
+                                <th>Concepto</th>
+                                <th>v@(comparacion.Anterior.Numero)</th>
+                                <th>v@(comparacion.Nueva.Numero)</th>
+                                <th class="col-numero">Diferencia</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var d in detalle.Elementos)
+                            {
+                                <tr>
+                                    <td class="celda-trabajador"><strong>@Model.NombreTrabajador(d.TrabajadorId)</strong></td>
+                                    <td class="celda-fecha">@d.Fecha.ToString("dd/MM/yyyy", cultura)</td>
+                                    <td>@EtiquetasComparacionTareo.Concepto(d.Concepto)</td>
+                                    <td>@EtiquetasComparacionTareo.ValorDia(d, d.Antes, Model.Unidad)</td>
+                                    <td>@EtiquetasComparacionTareo.ValorDia(d, d.Despues, Model.Unidad)</td>
+                                    <td class="col-numero">
+                                        @if (d.Delta is { } delta && d.Unidad is { } unidadDelta)
+                                        {
+                                            @Cantidad(delta, unidadDelta, conSigno: true)
+                                        }
+                                        else
+                                        {
+                                            <span class="texto-suave">cambió</span>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+
+                <partial name="_Paginacion"
+                         model='PaginacionVm.De(detalle, "Versiones", "diferencia(s)", Model.RutaFiltros())' />
+            </div>
+        }
+    }
+}

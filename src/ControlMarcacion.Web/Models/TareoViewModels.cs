@@ -33,6 +33,12 @@ public sealed class TareoVm
 
     public long? PeriodoId { get; init; }
 
+    /// <summary>
+    /// Días ya calculados cuyo turno de hoy es otro (programación individual, masiva o de
+    /// cuadrilla): «Requiere recálculo». Ninguno cuando el tareo está al día.
+    /// </summary>
+    public TareosAfectados Afectados { get; init; } = TareosAfectados.Ninguno;
+
     public EstadoTareo? Estado { get; init; }
 
     public string? Busqueda { get; init; }

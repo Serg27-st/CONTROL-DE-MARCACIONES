@@ -1,6 +1,8 @@
 using ControlMarcacion.Application.Comun;
 using ControlMarcacion.Application.Personal;
 using ControlMarcacion.Application.Personal.Dto;
+using ControlMarcacion.Domain.Catalogos;
+using ControlMarcacion.Infrastructure.Persistencia.Servicios;
 using Microsoft.EntityFrameworkCore;
 
 namespace ControlMarcacion.Infrastructure.Persistencia.Consultas;
@@ -14,9 +16,14 @@ internal sealed class ConsultaTrabajadores(
 {
     private readonly ConsultaContextoLaboral consultaContextoLaboral = new(contexto);
 
-    public async Task<ResultadoPaginado<TrabajadorListaDto>> ListarAsync(
+    public Task<ResultadoPaginado<TrabajadorListaDto>> ListarAsync(
         FiltroTrabajadores filtro,
-        CancellationToken cancelacion = default)
+        CancellationToken cancelacion = default) =>
+        ResolvedorProgramacionEfectiva.EnLecturaAsync(contexto,
+            () => ListarEnInstantaneaAsync(filtro, cancelacion), cancelacion);
+
+    private async Task<ResultadoPaginado<TrabajadorListaDto>> ListarEnInstantaneaAsync(
+        FiltroTrabajadores filtro, CancellationToken cancelacion)
     {
         ArgumentNullException.ThrowIfNull(filtro);
 
@@ -83,30 +90,6 @@ internal sealed class ConsultaTrabajadores(
                 : consulta.Where(t => !contexto.AsignacionesMarcador.Any(a => a.TrabajadorId == t.Id && a.FechaFin == null));
         }
 
-        if (filtro.TurnoId is { } turnoId)
-        {
-            if (turnoId == FiltroTrabajadores.SinTurno)
-            {
-                consulta = consulta.Where(t => !contexto.AsignacionesTurno.Any(a => a.TrabajadorId == t.Id && a.FechaFin == null));
-            }
-            else
-            {
-                // Quien integra una cuadrilla tiene hoy el turno que le toca al grupo: se
-                // resuelve en memoria qué cuadrillas están hoy en ese turno —son pocas— y la
-                // base filtra por ellas. Buscar «NOC» y no ver a la cuadrilla que está de noche
-                // sería el filtro mintiendo.
-                var enEseTurno = await CuadrillasEnTurnoAsync(
-                        turnoId, DateOnly.FromDateTime(DateTime.Now), cancelacion)
-                    .ConfigureAwait(false);
-
-                consulta = consulta.Where(t => contexto.AsignacionesTurno
-                    .Any(a => a.TrabajadorId == t.Id
-                              && a.FechaFin == null
-                              && (a.TurnoId == turnoId
-                                  || (a.CuadrillaId != null && enEseTurno.Contains(a.CuadrillaId.Value)))));
-            }
-        }
-
         if (filtro.IngresoDesde is { } ingresoDesde)
         {
             consulta = consulta.Where(t => t.FechaIngreso >= ingresoDesde);
@@ -145,6 +128,25 @@ internal sealed class ConsultaTrabajadores(
 #pragma warning restore CA1304, CA1311, CA1862
         }
 
+        var hoy = DateOnly.FromDateTime(DateTime.Now);
+        var resolvedor = new ResolvedorProgramacionEfectiva(contexto);
+        LoteProgramacionEfectiva? lote = null;
+        if (filtro.TurnoId is { } turnoId)
+        {
+            var candidatos = await consulta.Select(t => t.Id).ToListAsync(cancelacion).ConfigureAwait(false);
+            if (candidatos.Count > 0)
+            {
+                lote = await resolvedor.CargarAsync(candidatos, hoy, hoy, cancelacion).ConfigureAwait(false);
+                var resueltos = candidatos.Select(id => lote.Resolver(id, hoy))
+                    .Where(Visible)
+                    .Where(p => turnoId == FiltroTrabajadores.SinTurno
+                        ? p.Estado == EstadoProgramacionDiaria.SinProgramacion
+                        : p.Estado == EstadoProgramacionDiaria.Trabajo && p.TurnoId == turnoId)
+                    .Select(p => p.TrabajadorId).ToList();
+                consulta = consulta.Where(t => resueltos.Contains(t.Id));
+            }
+        }
+
         var total = await consulta.CountAsync(cancelacion).ConfigureAwait(false);
 
         var pagina = Math.Max(filtro.Pagina, 1);
@@ -168,11 +170,7 @@ internal sealed class ConsultaTrabajadores(
                 contexto.CentrosCosto.Where(cc => cc.Id == t.CentroCostoId).Select(cc => cc.Centro!.Codigo).FirstOrDefault(),
                 contexto.CentrosCosto.Where(cc => cc.Id == t.CentroCostoId).Select(cc => cc.Codigo + " - " + cc.Descripcion).FirstOrDefault(),
                 contexto.Puestos.Where(p => p.Id == t.PuestoId).Select(p => p.Nombre).FirstOrDefault() ?? "-",
-                contexto.AsignacionesTurno
-                    .Where(a => a.TrabajadorId == t.Id && a.FechaFin == null)
-                    .OrderByDescending(a => a.FechaInicio)
-                    .Select(a => a.Turno != null ? a.Turno.Codigo : "Cuadrilla " + a.Cuadrilla!.Codigo)
-                    .FirstOrDefault(),
+                null,
                 contexto.AsignacionesMarcador
                     .Where(a => a.TrabajadorId == t.Id && a.FechaFin == null)
                     .OrderByDescending(a => a.FechaInicio)
@@ -193,7 +191,26 @@ internal sealed class ConsultaTrabajadores(
             .ToListAsync(cancelacion)
             .ConfigureAwait(false);
 
+        if (elementos.Count > 0)
+        {
+            lote ??= await resolvedor.CargarAsync(elementos.Select(t => t.Id).ToList(), hoy, hoy, cancelacion)
+                .ConfigureAwait(false);
+            elementos = elementos.Select(t =>
+            {
+                var efectiva = lote.Resolver(t.Id, hoy);
+                return t with
+                {
+                    TurnoVigente = !Visible(efectiva) ? null
+                        : efectiva.CodigoCuadrilla is { } codigo ? $"Cuadrilla {codigo}"
+                        : efectiva.Turno?.Codigo
+                };
+            }).ToList();
+        }
+
         return new ResultadoPaginado<TrabajadorListaDto>(elementos, total, pagina, tamanio);
+
+        bool Visible(ProgramacionEfectiva efectiva) =>
+            plantasVisibles is null || efectiva.PlantaId == 0 || plantasVisibles.Contains(efectiva.PlantaId);
     }
 
     public async Task<TrabajadorDetalleDto?> ObtenerDetalleAsync(
@@ -270,9 +287,13 @@ internal sealed class ConsultaTrabajadores(
             .ConfigureAwait(false);
     }
 
-    public async Task<TrabajadorPanelDto?> ObtenerPanelAsync(
+    public Task<TrabajadorPanelDto?> ObtenerPanelAsync(
         long id,
-        CancellationToken cancelacion = default)
+        CancellationToken cancelacion = default) =>
+        ResolvedorProgramacionEfectiva.EnLecturaAsync(contexto,
+            () => ObtenerPanelEnInstantaneaAsync(id, cancelacion), cancelacion);
+
+    private async Task<TrabajadorPanelDto?> ObtenerPanelEnInstantaneaAsync(long id, CancellationToken cancelacion)
     {
         var hoy = DateOnly.FromDateTime(DateTime.Now);
 
@@ -287,7 +308,7 @@ internal sealed class ConsultaTrabajadores(
             consulta = consulta.Where(t => plantasVisibles.Contains(t.PlantaId));
         }
 
-        return await consulta
+        var panel = await consulta
             .Select(t => new TrabajadorPanelDto(
                 t.Id,
                 contexto.TiposDocumento.Where(d => d.Id == t.TipoDocumentoId).Select(d => d.Codigo + " - " + d.Nombre).FirstOrDefault() ?? "-",
@@ -322,13 +343,7 @@ internal sealed class ConsultaTrabajadores(
                     .OrderByDescending(a => a.FechaInicio)
                     .Select(a => a.Equipo!.Nombre)
                     .FirstOrDefault(),
-                contexto.AsignacionesTurno
-                    .Where(a => a.TrabajadorId == t.Id && a.FechaFin == null)
-                    .OrderByDescending(a => a.FechaInicio)
-                    .Select(a => a.Turno != null
-                        ? a.Turno.Codigo + " - " + a.Turno.Nombre
-                        : "Cuadrilla " + a.Cuadrilla!.Codigo + " - " + a.Cuadrilla.Nombre + " (rota)")
-                    .FirstOrDefault(),
+                null,
                 contexto.AsignacionesSueldo
                     .Where(a => a.TrabajadorId == t.Id
                         && a.FechaInicio <= hoy
@@ -340,6 +355,27 @@ internal sealed class ConsultaTrabajadores(
                 t.ObservacionCese))
             .FirstOrDefaultAsync(cancelacion)
             .ConfigureAwait(false);
+
+        if (panel is null)
+        {
+            return null;
+        }
+
+        var lote = await new ResolvedorProgramacionEfectiva(contexto)
+            .CargarAsync([id], hoy, hoy, cancelacion).ConfigureAwait(false);
+        var efectiva = lote.Resolver(id, hoy);
+        if (plantasVisibles is not null && !plantasVisibles.Contains(efectiva.PlantaId))
+        {
+            return panel;
+        }
+
+        if (efectiva.CodigoCuadrilla is { } codigo)
+        {
+            var grupo = lote.Asignaciones.SingleOrDefault(a => a.Id == efectiva.AsignacionBase?.Id)?.Cuadrilla;
+            return panel with { Turno = grupo is null ? $"Cuadrilla {codigo}" : $"Cuadrilla {codigo} - {grupo.Nombre} (rota)" };
+        }
+
+        return panel with { Turno = efectiva.Turno is { } turno ? $"{turno.Codigo} - {turno.Nombre}" : null };
     }
 
     public async Task<HistorialTrabajadorDto?> ObtenerHistorialAsync(
@@ -461,6 +497,8 @@ internal sealed class ConsultaTrabajadores(
 
     public async Task<IReadOnlyList<TrabajadorBusquedaRapidaDto>> BuscarRapidoAsync(
         string? texto,
+        long? plantaId = null,
+        DateOnly? fecha = null,
         CancellationToken cancelacion = default)
     {
         if (string.IsNullOrWhiteSpace(texto))
@@ -470,10 +508,10 @@ internal sealed class ConsultaTrabajadores(
 
         // Sin distinguir mayúsculas: ver BusquedaTexto.
         var termino = BusquedaTexto.Normalizar(texto);
-        var hoy = DateOnly.FromDateTime(DateTime.Now);
+        var fechaReferencia = fecha ?? DateOnly.FromDateTime(DateTime.Now);
 
-        // "Activa" es la asignación de marcador vigente hoy: empezó en el pasado (o
-        // hoy) y todavía no tiene fecha de fin, o su fecha de fin es futura.
+        // Para la vinculación biométrica se busca en la fecha efectiva declarada; el panel
+        // general conserva el comportamiento vigente a hoy cuando no recibe fecha.
 #pragma warning disable CA1304, CA1311, CA1862
         var consulta = contexto.Trabajadores
             .AsNoTracking()
@@ -485,15 +523,33 @@ internal sealed class ConsultaTrabajadores(
                 || contexto.AsignacionesMarcador.Any(a =>
                     a.TrabajadorId == t.Id
                     && a.IdMarcador.ToUpper().Contains(termino)
-                    && a.FechaInicio <= hoy
-                    && (a.FechaFin == null || a.FechaFin >= hoy)));
+                    && a.FechaInicio <= fechaReferencia
+                    && (a.FechaFin == null || a.FechaFin >= fechaReferencia)));
 #pragma warning restore CA1304, CA1311, CA1862
 
         var plantasVisibles = await alcance.PlantasVisiblesAsync(cancelacion).ConfigureAwait(false);
 
-        if (plantasVisibles is not null)
+        if (plantasVisibles is not null && plantaId is null)
         {
             consulta = consulta.Where(t => plantasVisibles.Contains(t.PlantaId));
+        }
+
+        if (plantaId is { } planta)
+        {
+            if (plantasVisibles is not null && !plantasVisibles.Contains(planta))
+            {
+                return [];
+            }
+
+            consulta = fecha is { } dia
+                ? consulta.Where(t => t.PeriodosLaborales.Any(p =>
+                    p.FechaIngreso <= dia
+                    && (p.FechaCese == null || p.FechaCese >= dia)
+                    && p.AsignacionesPlanta.Any(a =>
+                        a.PlantaId == planta
+                        && a.FechaInicio <= dia
+                        && (a.FechaFin == null || a.FechaFin >= dia))))
+                : consulta.Where(t => t.PlantaId == planta);
         }
 
         return await consulta
@@ -510,15 +566,15 @@ internal sealed class ConsultaTrabajadores(
                 contexto.Plantas.Where(p => p.Id == t.PlantaId).Select(p => p.Nombre).FirstOrDefault() ?? "-",
                 contexto.AsignacionesMarcador
                     .Where(a => a.TrabajadorId == t.Id
-                        && a.FechaInicio <= hoy
-                        && (a.FechaFin == null || a.FechaFin >= hoy))
+                        && a.FechaInicio <= fechaReferencia
+                        && (a.FechaFin == null || a.FechaFin >= fechaReferencia))
                     .OrderByDescending(a => a.FechaInicio)
                     .Select(a => a.IdMarcador)
                     .FirstOrDefault(),
                 contexto.AsignacionesMarcador
                     .Where(a => a.TrabajadorId == t.Id
-                        && a.FechaInicio <= hoy
-                        && (a.FechaFin == null || a.FechaFin >= hoy))
+                        && a.FechaInicio <= fechaReferencia
+                        && (a.FechaFin == null || a.FechaFin >= fechaReferencia))
                     .OrderByDescending(a => a.FechaInicio)
                     .Select(a => a.Equipo!.Nombre)
                     .FirstOrDefault(),
@@ -533,6 +589,15 @@ internal sealed class ConsultaTrabajadores(
         CancellationToken cancelacion = default)
     {
         var plantasVisibles = await alcance.PlantasVisiblesAsync(cancelacion).ConfigureAwait(false);
+
+        var plantaCuadrilla = await contexto.Cuadrillas.AsNoTracking()
+            .Where(c => c.Id == cuadrillaId && (plantasVisibles == null || plantasVisibles.Contains(c.PlantaId)))
+            .Select(c => (long?)c.PlantaId)
+            .SingleOrDefaultAsync(cancelacion).ConfigureAwait(false);
+        if (plantaCuadrilla is null)
+        {
+            return [];
+        }
 
         var integrantes = await contexto.AsignacionesTurno
             .AsNoTracking()
@@ -559,8 +624,7 @@ internal sealed class ConsultaTrabajadores(
         [
             .. integrantes.Where(i =>
                 contextos.TryGetValue(i.TrabajadorId, out var laboral)
-                && laboral.PlantaId is { } plantaId
-                && (plantasVisibles is null || plantasVisibles.Contains(plantaId)))
+                && laboral.PlantaId == plantaCuadrilla)
         ];
     }
 
@@ -577,6 +641,13 @@ internal sealed class ConsultaTrabajadores(
             return [];
         }
 
+        // El alta guiada consulta la planta antes de asignar una identidad a la cuadrilla.
+        if (cuadrillaId != 0 && !await contexto.Cuadrillas.AnyAsync(c => c.Id == cuadrillaId && c.PlantaId == plantaId, cancelacion)
+                .ConfigureAwait(false))
+        {
+            return [];
+        }
+
         var historias = await consultaContextoLaboral
             .CargarRangoAsync(fecha, fecha, cancelacion: cancelacion)
             .ConfigureAwait(false);
@@ -588,11 +659,11 @@ internal sealed class ConsultaTrabajadores(
         return await contexto.Trabajadores
             .AsNoTracking()
             .Where(t => candidatosHistoricos.Contains(t.Id)
-                        && !contexto.AsignacionesTurno.Any(a =>
+                        && (cuadrillaId == 0 || !contexto.AsignacionesTurno.Any(a =>
                             a.TrabajadorId == t.Id
                             && a.CuadrillaId == cuadrillaId
                             && a.FechaInicio <= fecha
-                            && (a.FechaFin == null || a.FechaFin >= fecha)))
+                            && (a.FechaFin == null || a.FechaFin >= fecha))))
             .OrderBy(t => t.ApellidoPaterno)
             .ThenBy(t => t.ApellidoMaterno)
             .ThenBy(t => t.Nombres)
@@ -601,11 +672,14 @@ internal sealed class ConsultaTrabajadores(
                 t.ApellidoPaterno + " " + t.ApellidoMaterno + ", " + t.Nombres,
                 t.NumeroDocumento,
                 contexto.AsignacionesTurno
-                    .Where(a => a.TrabajadorId == t.Id && a.FechaFin == null)
+                    .Where(a => a.TrabajadorId == t.Id && a.FechaInicio <= fecha
+                        && (a.FechaFin == null || a.FechaFin >= fecha))
                     .OrderByDescending(a => a.FechaInicio)
                     .Select(a => a.Turno != null
                         ? "Turno " + a.Turno.Codigo
-                        : "Cuadrilla " + a.Cuadrilla!.Codigo)
+                        : plantasVisibles == null || plantasVisibles.Contains(a.Cuadrilla!.PlantaId)
+                            ? "Cuadrilla " + a.Cuadrilla!.Codigo
+                            : "Asignación restringida")
                     .FirstOrDefault()))
             .ToListAsync(cancelacion)
             .ConfigureAwait(false);
@@ -629,7 +703,8 @@ internal sealed class ConsultaTrabajadores(
 
         foreach (var id in ids)
         {
-            var laboral = historias[id].Resolver(fecha).ObtenerOError();
+            var historia = historias[id];
+            var laboral = historia.Resolver(fecha).ObtenerOError();
             if (laboral is null)
             {
                 continue;
@@ -640,35 +715,11 @@ internal sealed class ConsultaTrabajadores(
                 laboral.EmpresaId,
                 laboral.PlantaId,
                 laboral.FechaInicio,
-                laboral.FechaFin));
+                laboral.FechaFin,
+                historia.Periodos.Single(p => p.PeriodoLaboralId == laboral.PeriodoLaboralId)
+                    .Plantas.SingleOrDefault(p => p.Contiene(fecha))?.FechaFin));
         }
 
         return resultado;
-    }
-
-    /// <summary>
-    /// Cuadrillas cuyo ciclo está en <paramref name="turnoId"/> en <paramref name="fecha"/>.
-    /// </summary>
-    /// <remarks>
-    /// Se resuelve en memoria con <see cref="ProgramacionCuadrilla.TurnoEn"/>, la misma regla
-    /// que usa el motor: traducir el ciclo a SQL duplicaría la lógica y podría divergir.
-    /// </remarks>
-    private async Task<List<long>> CuadrillasEnTurnoAsync(
-        long turnoId,
-        DateOnly fecha,
-        CancellationToken cancelacion)
-    {
-        var vigentes = await contexto.ProgramacionesCuadrilla
-            .AsNoTracking()
-            .Include(p => p.Tramos)
-            .Where(p => p.Activo && p.FechaInicio <= fecha && (p.FechaFin == null || p.FechaFin >= fecha))
-            .ToListAsync(cancelacion)
-            .ConfigureAwait(false);
-
-        return vigentes
-            .Where(p => p.TurnoEn(fecha) == turnoId)
-            .Select(p => p.CuadrillaId)
-            .Distinct()
-            .ToList();
     }
 }

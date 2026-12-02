@@ -18,6 +18,13 @@
     <!-- Requerido solo por el stub generado de MessageBoxW; el código de aplicación no
          contiene bloques unsafe. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Identidad visual GCA: el ICO multirresolución (16, 24, 32, 48, 64, 128, 256 px)
+         se embebe en el .exe publicado, de modo que el icono del binario coincide con
+         el de la pantalla de inicio de sesión y con el que se muestra en el Explorador
+         y en el menú Inicio. La fuente oficial es `branding/salida/gca-icono.ico`;
+         este archivo se copia a `Recursos/` para que forme parte del repositorio y no
+         dependa de un script de build. -->
+    <ApplicationIcon>Recursos\gca-icono.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

@@ -72,7 +72,7 @@ Estado: 116 reglas reconciliadas; `ACCEPTANCE_RULES.md` prevalece para comportam
 | RN-101 | Feriado ordinario + DescansoProgramado sin trabajo es un solo día físico: cero minutos, cero HE100 y ningún descanso duplicado. | CÓDIGO+NEGOCIO+TEST | No | BD02-D01 | TESTEADA | Bajo |
 | RN-102 | Feriado ordinario + DescansoProgramado trabajado usa N minutos físicos únicos y se clasifica como FeriadoTrabajado; no agrega DescansoSemanalTrabajado sobre N. | CÓDIGO+NEGOCIO+TEST | No | BD02-D02/D03/D05 | TESTEADA | Bajo |
 | RN-103 | El 1 de mayo coincidente con descanso conserva minutos físicos únicos y clasificación especial; desde P0-FER-007 emite dos derechos diarios y, si trabaja, base + recargo 100 % sin bloquear liquidación. | CÓDIGO+NEGOCIO+TEST | No | BD02-D06/D07 | TESTEADA E2E | Bajo; sustitutorio separado en FER-003 |
-| RN-104 | La jornada que cruza hacia feriado conserva su fecha de inicio; la iniciada en feriado mantiene esa clasificación hasta D+1. | NEGOCIO CONFIRMADO | No | BD02-D08/D09 + FER-NAC-05/06 | ESPECIFICADA; SIN IMPLEMENTAR DIRECTAMENTE | Alto |
+| RN-104 | La jornada que cruza medianoche con un feriado se imputa a su fecha de inicio; lo trabajado dentro del feriado es HE100 y lo demás sigue el turno (F6-R3.2 modificó el criterio: antes se clasificaba entera por el día de inicio). | NEGOCIO CONFIRMADO | No | BD02-D08/D09 + FER-NAC-05/06 | ESPECIFICADA; SIN IMPLEMENTAR DIRECTAMENTE | Alto |
 
 ## D. Cálculo diario, incidencias y nocturnidad
 

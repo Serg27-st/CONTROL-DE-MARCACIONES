@@ -74,6 +74,17 @@ public class TareoDiario : EntidadBase
     public int MinutosExtra35Nocturnos { get; set; }
 
     /// <summary>
+    /// Minutos nocturnos que caen dentro del tramo al 100 %: la intersección exacta nocturnos ∩ HE100, con el
+    /// refrigerio descontado donde realmente ocurre (F6-R3.4).
+    /// </summary>
+    /// <remarks>
+    /// <b>Nulo</b> = fila calculada antes de F6-R3.4, o sin tramo al 100 %: quien la lea usa la derivación histórica
+    /// de <see cref="ProyeccionAl100"/> y <b>nunca</b> la reconstruye con el catálogo de turnos de hoy. Subconjunto
+    /// de <see cref="MinutosNocturnos"/> y del tramo al 100 % (trabajados − ordinarios − 25 − 35).
+    /// </remarks>
+    public int? MinutosExtra100Nocturnos { get; set; }
+
+    /// <summary>
     /// Minutos nocturnos de jornada ordinaria: la base de la bonificación nocturna.
     /// Derivado, no se persiste.
     /// </summary>
@@ -165,6 +176,31 @@ public class TareoDiario : EntidadBase
     public string? Observacion { get; set; }
 
     public DateTime CalculadoEn { get; set; }
+
+    /// <summary>Programación y ventanas efectivamente usadas. Nulo en resultados históricos.</summary>
+    public string? ContextoProgramacionJson { get; set; }
+
+    // ---------- Contexto de turnos vecinos con que se calculó (F5-B3.1) ----------
+
+    /// <summary>
+    /// El cálculo guardó el turno de los días vecinos que usó. Distingue «el vecino no tenía turno»
+    /// (verdadero con el turno nulo) de «esta fila es anterior a esa captura» (falso): en una fila
+    /// anterior no se inventa ningún valor.
+    /// </summary>
+    /// <remarks>
+    /// Una jornada que cruza la medianoche reparte sus marcaciones con el día contiguo, así que el turno
+    /// del vecino es una entrada real del cálculo de este día. Sin guardarlo, después de recalcular el
+    /// periodo vecino no hay forma de saber que este día se calculó con otro turno contiguo.
+    /// No es la huella de las entradas del cálculo: cubre solo esta dependencia entre días, y no los
+    /// cambios de <c>VersionTurno</c>, marcaciones, justificaciones ni feriados.
+    /// </remarks>
+    public bool ContextoVecinosCapturado { get; set; }
+
+    /// <summary>Turno que el cálculo resolvió para el día anterior. Solo tiene sentido si <see cref="ContextoVecinosCapturado"/>.</summary>
+    public long? TurnoDiaAnteriorId { get; set; }
+
+    /// <summary>Turno que el cálculo resolvió para el día siguiente. Solo tiene sentido si <see cref="ContextoVecinosCapturado"/>.</summary>
+    public long? TurnoDiaSiguienteId { get; set; }
 }
 
 /// <summary>

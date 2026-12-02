@@ -76,13 +76,11 @@ public class F1_DomingoDescansoFeriado
     // F1-FER-01 ---------------------------------------------------------
 
     /// <summary>
-    /// Feriado DIU 07:00–17:21 con la nueva configuración (jornada ordinaria 576).
-    /// <c>Repartir</c> en no laborable usa <c>MinutosJornadaOrdinaria</c> como cap: 576
-    /// ordinarios, 0 HE. El derivado <c>MinutosExtra100</c> expone los 576 físicos bajo la
-    /// vista "todo al 100 %", que no se suma con <c>MinutosOrdinarios</c>.
+    /// Feriado DIU 07:00–17:21 con la nueva configuración. Regla GCA: todo minuto trabajado
+    /// en feriado es HE100: 576 trabajados, 0 ordinarios, 0 HE25, 0 HE35 y 576 HE100 derivado.
     /// </summary>
     [Fact]
-    public void F1_FER_01_feriado_trabajado_con_nueva_configuracion_576_ordinarios()
+    public void F1_FER_01_feriado_trabajado_con_nueva_configuracion_es_todo_HE100()
     {
         var feriado = new DateOnly(2026, 7, 1);
 
@@ -102,10 +100,10 @@ public class F1_DomingoDescansoFeriado
 
         r.TipoDiaNoLaborable.ShouldBe(TipoDiaNoLaborable.Feriado);
         r.MinutosTrabajados.ShouldBe(576);
-        r.MinutosOrdinarios.ShouldBe(576);
+        r.MinutosOrdinarios.ShouldBe(0); // GCA: todo minuto trabajado en feriado es HE100
         r.MinutosExtra25.ShouldBe(0);
         r.MinutosExtra35.ShouldBe(0);
-        r.MinutosExtra100.ShouldBe(576); // Derivado, no aditivo con MinutosOrdinarios.
+        r.MinutosExtra100.ShouldBe(576);
     }
 
     // F1-FER-02 ---------------------------------------------------------

@@ -5,6 +5,7 @@ using ControlMarcacion.Domain.Personal;
 using ControlMarcacion.Infrastructure.Marcaciones;
 using ControlMarcacion.Infrastructure.Persistencia;
 using ControlMarcacion.Infrastructure.Persistencia.Servicios;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Shouldly;
@@ -33,14 +34,18 @@ public sealed class AtribucionAlCalcularTests : IDisposable
 
     private static readonly DateOnly Dia = new(2026, 7, 1);
 
+    // Sobre SQLite en memoria y no InMemory: RecalcularPeriodoAsync escribe dentro de una transacción SQLite
+    // (EjecutarEscrituraSqliteAsync) y el proveedor InMemory no admite los métodos relacionales (F5-C3.2).
+    private readonly SqliteConnection conexion = new("Data Source=:memory:");
     private readonly MarcacionDbContext contexto;
     private readonly ServicioCalculoTareo calculo;
     private readonly ServicioImportacion importacion;
 
     public AtribucionAlCalcularTests()
     {
+        conexion.Open();
         var opciones = new DbContextOptionsBuilder<MarcacionDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .UseSqlite(conexion)
             .Options;
 
         contexto = new MarcacionDbContext(opciones);
@@ -64,10 +69,15 @@ public sealed class AtribucionAlCalcularTests : IDisposable
             new LectorMarcadorAutomatico(
                 new LectorTxtZkteco(configuracion), new LectorRespaldoZkteco(configuracion)),
             configuracion,
-            new ServicioEquipos(contexto));
+            new ServicioEquipos(contexto),
+            new AlcanceSinRestriccion());
     }
 
-    public void Dispose() => contexto.Dispose();
+    public void Dispose()
+    {
+        contexto.Dispose();
+        conexion.Dispose();
+    }
 
     [Fact]
     public async Task Un_ID_asignado_despues_de_cargar_el_archivo_cuenta_al_recalcular()

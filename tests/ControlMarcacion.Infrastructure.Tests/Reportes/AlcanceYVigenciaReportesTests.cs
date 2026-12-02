@@ -244,7 +244,7 @@ public sealed class AlcanceYVigenciaReportesTests : IDisposable
     /// convención.
     /// </remarks>
     [Fact]
-    public async Task Un_tareo_posterior_a_la_ultima_marcacion_esta_al_dia()
+    public async Task Un_tareo_legado_posterior_a_la_ultima_marcacion_es_indeterminado()
     {
         var trabajadorId = await CrearTrabajadorAsync(
             "10000011", "ALDIA", ingreso: new DateOnly(2020, 1, 1));
@@ -257,8 +257,8 @@ public sealed class AlcanceYVigenciaReportesTests : IDisposable
         var metadatos = await servicio.ObtenerMetadatosAsync(
             FiltroPeriodo(), "prueba", CancellationToken.None);
 
-        metadatos.Calculo.EstaAlDia.ShouldBeTrue();
-        metadatos.Calculo.Advertencia.ShouldBeNull();
+        metadatos.Calculo.Vigencia.ShouldBe(VigenciaCalculoTareo.Indeterminada);
+        metadatos.Calculo.Advertencia.ShouldNotBeNull().ShouldContain("indeterminada");
     }
 
     /// <summary>
@@ -346,7 +346,7 @@ public sealed class AlcanceYVigenciaReportesTests : IDisposable
         var metadatos = await servicio.ObtenerMetadatosAsync(
             FiltroPeriodo(), "prueba", CancellationToken.None);
 
-        metadatos.Calculo.EstaAlDia.ShouldBeTrue();
+        metadatos.Calculo.Vigencia.ShouldBe(VigenciaCalculoTareo.Indeterminada);
     }
 
     /// <summary>
@@ -389,7 +389,7 @@ public sealed class AlcanceYVigenciaReportesTests : IDisposable
         var metadatos = await servicio.ObtenerMetadatosAsync(
             FiltroPeriodo(), "prueba", CancellationToken.None);
 
-        metadatos.Calculo.EstaAlDia.ShouldBeTrue();
+        metadatos.Calculo.Vigencia.ShouldBe(VigenciaCalculoTareo.Indeterminada);
     }
 
     /// <summary>
@@ -475,8 +475,10 @@ public sealed class AlcanceYVigenciaReportesTests : IDisposable
 
         var asignadaEn = await AgregarAsignacionTurnoAsync(trabajadorId, new DateOnly(2020, 1, 1));
 
+        // Calculado con el nocturno (2) que tiene asignado desde 2020: así lo habría dejado el
+        // motor. Un tareo sin turno junto a una asignación a NOC ya sería un día viejo.
         await AgregarTareoAsync(trabajadorId, new DateOnly(2026, 7, 20), EstadoTareo.Puntual,
-            calculadoEn: asignadaEn);
+            calculadoEn: asignadaEn, turnoId: 2);
 
         // El sabatino (3) no lo tiene nadie.
         var sabatino = await contexto.Turnos.SingleAsync(t => t.Id == 3, CancellationToken.None);
@@ -486,7 +488,7 @@ public sealed class AlcanceYVigenciaReportesTests : IDisposable
         var metadatos = await servicio.ObtenerMetadatosAsync(
             FiltroPeriodo(), "prueba", CancellationToken.None);
 
-        metadatos.Calculo.EstaAlDia.ShouldBeTrue();
+        metadatos.Calculo.Vigencia.ShouldBe(VigenciaCalculoTareo.Indeterminada);
     }
 
     // ------------------------------------------------------------------
@@ -561,13 +563,15 @@ public sealed class AlcanceYVigenciaReportesTests : IDisposable
         long trabajadorId,
         DateOnly fecha,
         EstadoTareo estado,
-        DateTime? calculadoEn = null)
+        DateTime? calculadoEn = null,
+        long? turnoId = null)
     {
         await contexto.TareosDiarios.AddAsync(new TareoDiario
         {
             PeriodoId = PeriodoJulio2026,
             TrabajadorId = trabajadorId,
             Fecha = fecha,
+            TurnoId = turnoId,
             EntradaReal = fecha.ToDateTime(new TimeOnly(7, 0)),
             SalidaReal = fecha.ToDateTime(new TimeOnly(19, 0)),
             MinutosTrabajados = 720,
@@ -600,7 +604,7 @@ public sealed class AlcanceYVigenciaReportesTests : IDisposable
     /// <remarks>
     /// El valor de <c>CreadoEn</c> que traiga la entidad se descarta en el guardado, así que
     /// devolverlo es la única forma de que el test compare contra el instante real. Ver la
-    /// nota de <see cref="Un_tareo_posterior_a_la_ultima_marcacion_esta_al_dia"/>.
+    /// nota de <see cref="Un_tareo_legado_posterior_a_la_ultima_marcacion_es_indeterminado"/>.
     /// </remarks>
     private async Task<DateTime> AgregarMarcacionAsync(long trabajadorId, DateOnly fecha)
     {

@@ -1,67 +1,115 @@
 @model ControlMarcacion.Web.Models.ProgramacionMasivaResultadoVm
 @{
     ViewData["Title"] = "Resultado de la programación";
+    var turno = Model.Turno;
 }
 
-<div class="titulo-pagina">
-    <div>
-        <h1>Paso 4: Resultado</h1>
-        <p class="texto-suave">
-            @Model.PlantaNombre — turno @Model.TurnoNombre — desde @Model.FechaEfectiva.ToString("dd/MM/yyyy")
-        </p>
+<div class="pmass-flujo">
+    <div class="titulo-pagina">
+        <div>
+            <h1>Programación finalizada</h1>
+            <p class="texto-suave">@Model.PlantaNombre · @Model.TurnoNombre · desde @Model.FechaEfectiva.ToString("dd/MM/yyyy")</p>
+        </div>
     </div>
-</div>
 
-@if (TempData["Error"] is string error)
-{
-    <div class="alerta alerta-error">@error</div>
-}
+    <ol class="pmass-pasos" aria-label="Flujo de programación completado">
+        <li class="pmass-paso pmass-paso-completo"><span class="pmass-paso-numero">✓</span><strong>Alcance</strong></li>
+        <li class="pmass-paso pmass-paso-completo"><span class="pmass-paso-numero">✓</span><strong>Selección de trabajadores</strong></li>
+        <li class="pmass-paso pmass-paso-completo"><span class="pmass-paso-numero">✓</span><strong>Revisión y confirmación</strong></li>
+    </ol>
 
-@if (Model.Resultado is { } res)
-{
-    <div class="tarjeta">
-        <div style="display: flex; gap: 2rem; margin-bottom: 1.5rem;">
-            <div><strong>@res.Procesados</strong> procesados</div>
-            <div>@res.SinCambio sin cambio</div>
-            @if (res.Errores > 0)
-            {
-                <div><span class="etiqueta-incompleto">@res.Errores error(es)</span></div>
+    @if (TempData["Error"] is string error)
+    {
+        <div class="aviso aviso-error" role="alert">@error</div>
+    }
+
+    @if (turno is not null)
+    {
+        var detalleRefrigerio = turno.HoraInicioRefrigerio is { } inicio && turno.HoraFinRefrigerio is { } fin
+            ? $" · {inicio:HH:mm}–{fin:HH:mm}"
+            : string.Empty;
+        <section class="pmass-turno-resumen" aria-label="Resumen del turno aplicado">
+            <div class="pmass-turno-dato"><span>Horario</span><strong>@turno.HoraInicio.ToString("HH:mm")–@turno.HoraFin.ToString("HH:mm")@(turno.CruzaMedianoche ? " · día siguiente" : "")</strong></div>
+            <div class="pmass-turno-dato"><span>Refrigerio</span><strong>@turno.MinutosRefrigerio min@(detalleRefrigerio)</strong></div>
+            <div class="pmass-turno-dato"><span>Tolerancia de ingreso</span><strong>@turno.MinutosTolerancia min · hasta @turno.LimiteTolerancia.ToString("HH:mm")</strong></div>
+        </section>
+    }
+
+    @if (Model.Resultado is { } resultado)
+    {
+        <section class="tarjeta pmass-panel" aria-labelledby="titulo-resultado">
+            <h2 id="titulo-resultado">Resultado</h2>
+            <div class="pmass-resumen-cambios">
+                <div class="pmass-metrica"><strong>@resultado.Programados</strong><br />Programados</div>
+                <div class="pmass-metrica"><strong>@resultado.SinCambio</strong><br />Sin cambio</div>
+                <div class="pmass-metrica"><strong>@resultado.Conservados</strong><br />Conservados</div>
+                <div class="pmass-metrica"><strong>@resultado.Reemplazados</strong><br />Reemplazados</div>
+                <div class="pmass-metrica"><strong>@resultado.Bloqueados</strong><br />Bloqueados</div>
+            </div>
+
+            @{
+                var totalAplicado = resultado.Programados + resultado.Reemplazados;
             }
-        </div>
-
-        @if (res.Errores == 0)
-        {
-            <div class="alerta alerta-exito">
-                Todos los cambios se aplicaron correctamente.
-            </div>
-        }
-        else
-        {
-            <div class="alerta alerta-error" style="margin-bottom: 1rem;">
-                La operación se revirtió por completo. Ningún cambio se aplicó.
-            </div>
-
-            <table class="tabla">
-                <thead>
-                    <tr>
-                        <th>Apellidos y nombres</th>
-                        <th>Motivo</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    @foreach (var e in res.Detalle)
+            @if (resultado.Bloqueados == 0 && resultado.Conservados == 0)
+            {
+                <div class="aviso aviso-exito" role="status">Los cambios se aplicaron correctamente.</div>
+                @if (totalAplicado > 0)
+                {
+                    <div class="aviso aviso-info">
+                        Si el tareo de esas fechas ya estaba calculado, <a asp-controller="Asistencia" asp-action="Index">Tareo</a>
+                        mostrará «Requiere recálculo» únicamente donde cambió el turno.
+                    </div>
+                }
+            }
+            else if (totalAplicado > 0)
+            {
+                <div class="aviso aviso-info" role="status">
+                    Se aplicaron los cambios de @totalAplicado trabajador(es)
+                    (@resultado.Programados nuevo(s), @resultado.Reemplazados reemplazo(s) autorizado(s)).
+                    @if (resultado.Conservados > 0)
                     {
-                        <tr>
-                            <td>@e.ApellidosNombres</td>
-                            <td>@e.Motivo</td>
-                        </tr>
+                        <text>@resultado.Conservados se conservaron íntegros por no tener autorización de reemplazo.</text>
                     }
-                </tbody>
-            </table>
-        }
+                    @if (resultado.Bloqueados > 0)
+                    {
+                        <text>@resultado.Bloqueados no se tocaron por un conflicto individual.</text>
+                    }
+                    Revise el detalle y repita la operación solo para quienes falten.
+                </div>
+            }
+            else
+            {
+                <div class="aviso aviso-error" role="alert">
+                    No se aplicó ningún cambio: @(resultado.Conservados > 0
+                        ? "ningún trabajador tenía autorización de reemplazo y/o"
+                        : "todos los trabajadores seleccionados") tienen un conflicto individual.
+                    Revise los motivos antes de intentarlo nuevamente.
+                </div>
+            }
 
-        <div class="acciones-formulario" style="margin-top: 1.5rem;">
-            <a class="boton boton-primario" asp-action="Index">Nueva programación</a>
-        </div>
-    </div>
-}
+            @if (resultado.Detalle.Count > 0)
+            {
+                <h3>Trabajadores bloqueados</h3>
+                <div class="pmass-tabla">
+                    <table class="tabla">
+                        <thead><tr><th>Apellidos y nombres</th><th>Motivo</th></tr></thead>
+                        <tbody>
+                            @foreach (var detalle in resultado.Detalle)
+                            {
+                                <tr><td><strong>@detalle.ApellidosNombres</strong></td><td>@detalle.Motivo</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+
+            <div class="acciones-formulario pmass-acciones-formulario">
+                <a class="boton boton-primario" asp-action="Index">Nueva programación</a>
+            </div>
+        </section>
+    }
+    else
+    {
+        <div class="tarjeta pmass-estado-vacio" role="alert">No se recibió un resultado de la operación.</div>
+    }
+</div>

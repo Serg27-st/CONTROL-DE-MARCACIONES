@@ -2,6 +2,19 @@ using ControlMarcacion.Domain.Comun;
 
 namespace ControlMarcacion.Domain.Catalogos;
 
+public enum ModalidadProgramacionCuadrilla
+{
+    Finita = 0,
+    Automatica = 1
+}
+
+public enum TipoVigenciaProgramacionCuadrilla
+{
+    Habitual = 0,
+    Temporal = 1,
+    Retorno = 2
+}
+
 public enum TipoTramoRotacion
 {
     Trabajo = 1,
@@ -25,7 +38,7 @@ public sealed record ResultadoProgramacionDiaria(
     int? DiaDentroDelTramo,
     string? Error = null);
 
-/// <summary>Secuencia finita de trabajo y descansos de una cuadrilla.</summary>
+/// <summary>Secuencia de trabajo y descansos de una cuadrilla.</summary>
 public class ProgramacionCuadrilla : EntidadBase, IVigenciaPorFecha
 {
     public long CuadrillaId { get; set; }
@@ -34,8 +47,16 @@ public class ProgramacionCuadrilla : EntidadBase, IVigenciaPorFecha
 
     public DateOnly FechaInicio { get; set; }
 
-    /// <summary>Último día de la secuencia finita.</summary>
+    /// <summary>Último día de vigencia, si se establece.</summary>
     public DateOnly? FechaFin { get; set; }
+
+    public ModalidadProgramacionCuadrilla Modalidad { get; set; }
+
+    public TipoVigenciaProgramacionCuadrilla TipoVigencia { get; set; }
+
+    public long? ProgramacionOrigenId { get; set; }
+
+    public ProgramacionCuadrilla? ProgramacionOrigen { get; set; }
 
     /// <summary>Día en que empieza el primer tramo.</summary>
     public DateOnly FechaAncla { get; set; }
@@ -49,9 +70,20 @@ public class ProgramacionCuadrilla : EntidadBase, IVigenciaPorFecha
 
     public IReadOnlyList<TramoRotacion> TramosOrdenados() => [.. Tramos.OrderBy(t => t.Orden)];
 
+    /// <summary>Determina si cada posición del patrón representa el mismo tipo de tramo.</summary>
+    public bool TieneMismaEstructura(ProgramacionCuadrilla otra) =>
+        Modalidad == otra.Modalidad
+        && TramosOrdenados().Select(t => (t.Tipo, t.Dias))
+            .SequenceEqual(otra.TramosOrdenados().Select(t => (t.Tipo, t.Dias)));
+
     /// <summary>Valida la estructura completa sin degradar combinaciones inválidas.</summary>
     public string? ErrorDeConfiguracion()
     {
+        if (Modalidad is not (ModalidadProgramacionCuadrilla.Finita or ModalidadProgramacionCuadrilla.Automatica))
+        {
+            return "La modalidad de programación no es válida.";
+        }
+
         var tramos = TramosOrdenados();
 
         if (tramos.Count == 0)
@@ -73,10 +105,12 @@ public class ProgramacionCuadrilla : EntidadBase, IVigenciaPorFecha
             }
         }
 
-        var finEsperado = FechaAncla.AddDays(DiasDelCiclo - 1);
-        if (FechaFin is { } fechaFin && fechaFin > finEsperado)
+        var finEsperado = (long)FechaAncla.DayNumber + DiasDelCiclo - 1;
+        if (Modalidad == ModalidadProgramacionCuadrilla.Finita
+            && FechaFin is { } fechaFin && fechaFin.DayNumber > finEsperado)
         {
-            return $"La fecha fin no puede superar {finEsperado:dd/MM/yyyy}, último día de la secuencia.";
+            return $"La fecha fin no puede superar {DateOnly.FromDayNumber((int)finEsperado):dd/MM/yyyy}, " +
+                "último día de la secuencia.";
         }
 
         return null;
@@ -89,51 +123,42 @@ public class ProgramacionCuadrilla : EntidadBase, IVigenciaPorFecha
             return new(EstadoProgramacionDiaria.ErrorConfiguracion, null, Id, null, null, error);
         }
 
-        var desplazamiento = fecha.DayNumber - FechaAncla.DayNumber;
-        if (!EstaVigenteEn(fecha) || desplazamiento < 0 || desplazamiento >= DiasDelCiclo)
+        var tramos = TramosOrdenados();
+        if (TramoEnVigencia(fecha, tramos, DiasDelCiclo) is { } resuelto)
         {
-            return new(EstadoProgramacionDiaria.SinProgramacion, null, Id, null, null);
+            var (tramo, posicion) = resuelto;
+            return tramo.Tipo == TipoTramoRotacion.Descanso
+                ? new(EstadoProgramacionDiaria.DescansoProgramado, null, Id, tramo.Id, posicion)
+                : new(EstadoProgramacionDiaria.Trabajo, tramo.TurnoId, Id, tramo.Id, posicion);
         }
 
-        var posicion = desplazamiento;
-        foreach (var tramo in TramosOrdenados())
-        {
-            if (posicion < tramo.Dias)
-            {
-                return tramo.Tipo == TipoTramoRotacion.Descanso
-                    ? new(EstadoProgramacionDiaria.DescansoProgramado, null, Id, tramo.Id, posicion)
-                    : new(EstadoProgramacionDiaria.Trabajo, tramo.TurnoId, Id, tramo.Id, posicion);
-            }
-
-            posicion -= tramo.Dias;
-        }
-
-        return new(
-            EstadoProgramacionDiaria.ErrorConfiguracion,
-            null,
-            Id,
-            null,
-            null,
-            "La posición calculada excede la duración de la secuencia.");
+        return new(EstadoProgramacionDiaria.SinProgramacion, null, Id, null, null);
     }
 
     /// <summary>Compatibilidad para consumidores que requieren el tramo material.</summary>
     public (TramoRotacion Tramo, int DiaDentroDelTramo) TramoEn(DateOnly fecha)
     {
-        var resultado = ResolverEn(fecha);
-
-        if (resultado.Estado == EstadoProgramacionDiaria.ErrorConfiguracion)
+        if (ErrorDeConfiguracion() is { } error)
         {
-            throw new ReglaNegocioException(resultado.Error ?? "La programación es inválida.");
+            throw new ReglaNegocioException(error);
         }
 
-        if (resultado.Estado == EstadoProgramacionDiaria.SinProgramacion)
-        {
-            throw new ReglaNegocioException("La fecha está fuera de la secuencia programada.");
-        }
+        return TramoEnVigencia(fecha, TramosOrdenados(), DiasDelCiclo)
+            ?? throw new ReglaNegocioException("La fecha está fuera de la secuencia programada.");
+    }
 
+    private (TramoRotacion Tramo, int DiaDentroDelTramo)? TramoEnVigencia(
+        DateOnly fecha, IReadOnlyList<TramoRotacion> tramos, int diasDelCiclo)
+    {
         var posicion = fecha.DayNumber - FechaAncla.DayNumber;
-        foreach (var tramo in TramosOrdenados())
+        if (!EstaVigenteEn(fecha) || posicion < 0
+            || (Modalidad == ModalidadProgramacionCuadrilla.Finita && posicion >= diasDelCiclo))
+        {
+            return null;
+        }
+
+        posicion %= diasDelCiclo;
+        foreach (var tramo in tramos)
         {
             if (posicion < tramo.Dias)
             {
@@ -160,20 +185,38 @@ public class ProgramacionCuadrilla : EntidadBase, IVigenciaPorFecha
 
     public IReadOnlyList<(DateOnly Fecha, long TurnoId)> ProximosCambios(DateOnly desde, int cantidad)
     {
-        var cambios = new List<(DateOnly, long)>(cantidad);
-        var anterior = ResolverEn(desde);
-        var fin = FechaAncla.AddDays(DiasDelCiclo - 1);
-
-        for (var fecha = desde.AddDays(1); fecha <= fin && cambios.Count < cantidad; fecha = fecha.AddDays(1))
+        var cambios = new List<(DateOnly, long)>();
+        if (!Activo || cantidad <= 0 || ErrorDeConfiguracion() is not null)
         {
-            var actual = ResolverEn(fecha);
-            if (actual.Estado == EstadoProgramacionDiaria.Trabajo
-                && actual.TurnoId != anterior.TurnoId)
+            return cambios;
+        }
+
+        var tramos = TramosOrdenados();
+        var dias = DiasDelCiclo;
+        var anterior = TramoEnVigencia(desde, tramos, dias)?.Tramo.TurnoId;
+        var inicio = Math.Max(desde.DayNumber + 1, Math.Max(FechaInicio.DayNumber, FechaAncla.DayNumber));
+        long fin = (FechaFin ?? DateOnly.MaxValue).DayNumber;
+        if (Modalidad == ModalidadProgramacionCuadrilla.Finita)
+        {
+            fin = Math.Min(fin, (long)FechaAncla.DayNumber + dias - 1);
+        }
+        else if (tramos.All(t => t.TurnoId == tramos[0].TurnoId))
+        {
+            // Una secuencia constante puede empezar, pero no cambia al repetirse.
+            fin = Math.Min(fin, inicio);
+        }
+
+        for (long dia = inicio; dia <= fin && cambios.Count < cantidad;)
+        {
+            var fecha = DateOnly.FromDayNumber((int)dia);
+            var (tramo, posicion) = TramoEnVigencia(fecha, tramos, dias)!.Value;
+            if (tramo.TurnoId is { } turno && turno != anterior)
             {
-                cambios.Add((fecha, actual.TurnoId!.Value));
+                cambios.Add((fecha, turno));
             }
 
-            anterior = actual;
+            anterior = tramo.TurnoId;
+            dia += tramo.Dias - posicion;
         }
 
         return cambios;

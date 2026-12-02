@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using ControlMarcacion.Application.Catalogos;
+using ControlMarcacion.Application.Comun;
 using ControlMarcacion.Application.Marcaciones;
 using ControlMarcacion.Application.Marcaciones.Dto;
 using ControlMarcacion.Domain.Catalogos;
@@ -23,9 +24,21 @@ internal sealed class ServicioImportacion(
     MarcacionDbContext contexto,
     IFuenteDeMarcaciones fuente,
     IOptions<OpcionesMarcador> opciones,
-    IServicioEquipos equipos) : IServicioImportacion
+    IServicioEquipos equipos,
+    IProveedorAlcancePlantas alcance) : IServicioImportacion
 {
     private const string MotivoSinAsignar = "ID de marcador sin trabajador asignado";
+
+    /// <summary>
+    /// Mismo texto para «el aparato es de una unidad ajena» y para «la unidad declarada es ajena»:
+    /// no confirma a quien lo manipula qué aparatos existen en otras unidades.
+    /// </summary>
+    private const string MensajeSinAccesoAlAparato =
+        "No tiene acceso a la unidad de este marcador. Las marcaciones solo se cargan en los " +
+        "marcadores de las unidades que usted gestiona.";
+
+    /// <summary>Cómo se nombra, en un mensaje, un aparato de otra carga: sin revelar el de una unidad ajena.</summary>
+    private const string AparatoDeUnidadAjena = "otro marcador de una unidad que usted no gestiona";
 
     /// <summary>
     /// Días, contados hacia atrás desde la última marcación del archivo, que se comparan
@@ -60,12 +73,16 @@ internal sealed class ServicioImportacion(
         CancellationToken cancelacion = default)
     {
         var hash = await CalcularHashAsync(contenido, cancelacion).ConfigureAwait(false);
+        var plantasVisibles = await alcance.PlantasVisiblesAsync(cancelacion).ConfigureAwait(false);
 
         // La vigente primero: si el archivo se cargó en un aparato y luego se anuló para
         // cargarlo en otro, lo que importa es dónde cuenta hoy, no la carga más reciente.
+        // Una carga en el aparato de una unidad que el usuario no gestiona no se revela:
+        // quién la hizo, cuándo y en qué equipo es dato de esa unidad.
         return await contexto.Importaciones
             .AsNoTracking()
-            .Where(i => i.HashContenido == hash)
+            .Where(i => i.HashContenido == hash
+                        && (plantasVisibles == null || plantasVisibles.Contains(i.Equipo!.PlantaId)))
             .OrderBy(i => i.Anulada)
             .ThenByDescending(i => i.FechaCarga)
             .Select(i => new ImportacionPrevia(
@@ -105,9 +122,11 @@ internal sealed class ServicioImportacion(
             && await BuscarCargaVigenteEnOtroEquipoAsync(hash, equipoId, cancelacion).ConfigureAwait(false)
                 is { } previa)
         {
+            var ajena = !await alcance.PuedeVerPlantaAsync(previa.PlantaId, cancelacion).ConfigureAwait(false);
+
             throw new ReglaNegocioException(
-                $"Este archivo ya está cargado como marcaciones del equipo '{previa.Equipo}' " +
-                $"(carga del {previa.FechaCarga:dd/MM/yyyy HH:mm}, por {previa.CargadoPorUsuario}). " +
+                $"Este archivo ya está cargado como marcaciones {(ajena ? $"de {AparatoDeUnidadAjena}" : $"del equipo '{previa.Equipo}'")} " +
+                (ajena ? string.Empty : $"(carga del {previa.FechaCarga:dd/MM/yyyy HH:mm}, por {previa.CargadoPorUsuario}). ") +
                 $"Cargarlo también como '{equipo.Nombre}' contaría cada marcación dos veces, a nombre " +
                 "de personas distintas: el mismo número es alguien diferente en cada aparato. Si esa " +
                 "carga se hizo con el equipo equivocado, anúlela en el historial y vuelva a cargar " +
@@ -122,12 +141,15 @@ internal sealed class ServicioImportacion(
                     deduplicadas.ConvertAll(m => (m.IdMarcador, m.FechaHora)), equipoId, cancelacion)
                 .ConfigureAwait(false) is { } coincidencia)
         {
+            var ajeno = !await alcance.PuedeVerPlantaAsync(coincidencia.PlantaId, cancelacion).ConfigureAwait(false);
+            var otroEquipo = ajeno ? AparatoDeUnidadAjena : $"'{coincidencia.Equipo}'";
+
             throw new ReglaNegocioException(
                 $"{coincidencia.Coincidentes} de las {coincidencia.Comparadas} marcaciones de este archivo " +
                 $"entre el {coincidencia.Desde:dd/MM/yyyy} y el {coincidencia.Hasta:dd/MM/yyyy} ya están " +
-                $"cargadas en el equipo '{coincidencia.Equipo}', con el mismo número y al segundo exacto. " +
-                $"Dos aparatos distintos no registran eso: el archivo es de '{coincidencia.Equipo}', no de " +
-                $"'{equipo.Nombre}'. Cárguelo eligiendo '{coincidencia.Equipo}'; si la carga equivocada es " +
+                $"cargadas en {(ajeno ? otroEquipo : $"el equipo {otroEquipo}")}, con el mismo número y al segundo exacto. " +
+                $"Dos aparatos distintos no registran eso: el archivo es de {otroEquipo}, no de " +
+                $"'{equipo.Nombre}'. Cárguelo eligiendo {otroEquipo}; si la carga equivocada es " +
                 "la que ya estaba, anúlela y vuelva a cargar.");
         }
 
@@ -276,8 +298,13 @@ internal sealed class ServicioImportacion(
         int maximo = 50,
         CancellationToken cancelacion = default)
     {
+        var plantasVisibles = await alcance.PlantasVisiblesAsync(cancelacion).ConfigureAwait(false);
+
+        // El historial es de las unidades que el usuario gestiona: quién cargó qué en el
+        // aparato de otra planta no es asunto suyo.
         var importaciones = await contexto.Importaciones
             .AsNoTracking()
+            .Where(i => plantasVisibles == null || plantasVisibles.Contains(i.Equipo!.PlantaId))
             .OrderByDescending(i => i.FechaCarga)
             .Take(maximo)
             .Select(i => new ImportacionHistorialDto(
@@ -600,16 +627,33 @@ internal sealed class ServicioImportacion(
         });
     }
 
+    /// <summary>
+    /// La carga, con seguimiento, solo si el aparato en que se hizo es de una unidad que el usuario gestiona.
+    /// Una carga ajena responde igual que una que no existe (404): no se confirma que exista.
+    /// </summary>
+    private async Task<ImportacionMarcador> CargarVisibleAsync(long importacionId, CancellationToken cancelacion)
+    {
+        var importacion = await contexto.Importaciones
+            .Include(i => i.Equipo)
+            .FirstOrDefaultAsync(i => i.Id == importacionId, cancelacion)
+            .ConfigureAwait(false);
+
+        if (importacion is null
+            || !await alcance.PuedeVerPlantaAsync(importacion.Equipo!.PlantaId, cancelacion).ConfigureAwait(false))
+        {
+            throw new RecursoNoEncontradoException("la carga de marcaciones", importacionId);
+        }
+
+        return importacion;
+    }
+
     public async Task AnularAsync(
         long importacionId,
         string motivo,
         string usuario,
         CancellationToken cancelacion = default)
     {
-        var importacion = await contexto.Importaciones
-            .FirstOrDefaultAsync(i => i.Id == importacionId, cancelacion)
-            .ConfigureAwait(false)
-            ?? throw new RecursoNoEncontradoException("la carga de marcaciones", importacionId);
+        var importacion = await CargarVisibleAsync(importacionId, cancelacion).ConfigureAwait(false);
 
         // DateTime.Now y no una fecha inyectada: es el sello de una acción humana que
         // acaba de ocurrir, no un dato de negocio que haya que poder recalcular.
@@ -623,10 +667,7 @@ internal sealed class ServicioImportacion(
         string usuario,
         CancellationToken cancelacion = default)
     {
-        var importacion = await contexto.Importaciones
-            .FirstOrDefaultAsync(i => i.Id == importacionId, cancelacion)
-            .ConfigureAwait(false)
-            ?? throw new RecursoNoEncontradoException("la carga de marcaciones", importacionId);
+        var importacion = await CargarVisibleAsync(importacionId, cancelacion).ConfigureAwait(false);
 
         // La misma regla que al cargar, por la otra puerta: anular la carga equivocada,
         // cargar el archivo en el aparato correcto y después reactivar la primera dejaría
@@ -636,10 +677,15 @@ internal sealed class ServicioImportacion(
             && await BuscarCargaVigenteEnOtroEquipoAsync(importacion.HashContenido, importacion.EquipoId, cancelacion)
                 .ConfigureAwait(false) is { } vigente)
         {
+            var ajena = !await alcance.PuedeVerPlantaAsync(vigente.PlantaId, cancelacion).ConfigureAwait(false);
+
             throw new ReglaNegocioException(
-                $"No se puede reactivar: el mismo archivo está vigente como marcaciones del equipo " +
-                $"'{vigente.Equipo}' (carga del {vigente.FechaCarga:dd/MM/yyyy HH:mm}, por " +
-                $"{vigente.CargadoPorUsuario}). Con las dos cargas activas, cada marcación contaría " +
+                $"No se puede reactivar: el mismo archivo está vigente como marcaciones " +
+                (ajena
+                    ? $"de {AparatoDeUnidadAjena}. "
+                    : $"del equipo '{vigente.Equipo}' (carga del {vigente.FechaCarga:dd/MM/yyyy HH:mm}, por " +
+                      $"{vigente.CargadoPorUsuario}). ") +
+                $"Con las dos cargas activas, cada marcación contaría " +
                 "dos veces, a nombre de personas distintas. Si la correcta es esta, anule primero " +
                 "aquella.");
         }
@@ -657,10 +703,12 @@ internal sealed class ServicioImportacion(
                         propias.ConvertAll(m => (m.IdMarcador, m.FechaHora)), importacion.EquipoId, cancelacion)
                     .ConfigureAwait(false) is { } coincidencia)
             {
+                var ajeno = !await alcance.PuedeVerPlantaAsync(coincidencia.PlantaId, cancelacion).ConfigureAwait(false);
+
                 throw new ReglaNegocioException(
                     $"No se puede reactivar: {coincidencia.Coincidentes} de sus {coincidencia.Comparadas} " +
                     $"marcaciones entre el {coincidencia.Desde:dd/MM/yyyy} y el {coincidencia.Hasta:dd/MM/yyyy} " +
-                    $"ya están vigentes en el equipo '{coincidencia.Equipo}', con el mismo número y al " +
+                    $"ya están vigentes en {(ajeno ? AparatoDeUnidadAjena : $"el equipo '{coincidencia.Equipo}'")}, con el mismo número y al " +
                     "segundo exacto. Con las dos cargas activas, cada marcación contaría dos veces, a " +
                     "nombre de personas distintas. Si la correcta es esta, anule primero aquella.");
             }
@@ -682,7 +730,8 @@ internal sealed class ServicioImportacion(
             .FirstOrDefaultAsync(i => i.Id == importacionId, cancelacion)
             .ConfigureAwait(false);
 
-        if (importacion is null)
+        if (importacion is null
+            || !await alcance.PuedeVerPlantaAsync(importacion.Equipo!.PlantaId, cancelacion).ConfigureAwait(false))
         {
             return null;
         }
@@ -733,13 +782,21 @@ internal sealed class ServicioImportacion(
         var anuladas = contexto.Importaciones.Where(i => i.Anulada).Select(i => i.Id);
         var inicio = desde.ToDateTime(TimeOnly.MinValue);
         var fin = hasta.AddDays(1).ToDateTime(TimeOnly.MinValue);
+        var plantasVisibles = await alcance.PlantasVisiblesAsync(cancelacion).ConfigureAwait(false);
+
+        // Solo los aparatos de las unidades que el usuario gestiona: es la lista de trabajo para completar
+        // el padrón de SU planta, y los números sin dueño de otra son datos de esa otra.
+        var equiposVisibles = contexto.EquiposMarcador
+            .Where(e => plantasVisibles == null || plantasVisibles.Contains(e.PlantaId))
+            .Select(e => e.Id);
 
         // Agregado por (aparato, número, día) en la base: un mes son miles de marcaciones
         // pero unos pocos miles de combinaciones, y la vigencia de una asignación se decide
         // por día, así que no hace falta traer cada hora.
         var porDia = await contexto.MarcacionesCrudas
             .AsNoTracking()
-            .Where(m => !anuladas.Contains(m.ImportacionId) && m.FechaHora >= inicio && m.FechaHora < fin)
+            .Where(m => !anuladas.Contains(m.ImportacionId) && m.FechaHora >= inicio && m.FechaHora < fin
+                        && equiposVisibles.Contains(m.EquipoId))
             .GroupBy(m => new { m.EquipoId, m.IdMarcador, m.FechaHora.Date })
             .Select(g => new { g.Key.EquipoId, g.Key.IdMarcador, Fecha = g.Key.Date, Marcaciones = g.Count() })
             .ToListAsync(cancelacion)
@@ -952,9 +1009,28 @@ internal sealed class ServicioImportacion(
         var equipo = await contexto.EquiposMarcador
             .AsNoTracking()
             .FirstOrDefaultAsync(e => e.Id == equipoId, cancelacion)
-            .ConfigureAwait(false)
-            ?? throw new ReglaNegocioException(
-                "El marcador indicado no existe. Regístrelo en Catálogos → Marcadores.");
+            .ConfigureAwait(false);
+
+        if (equipo is null)
+        {
+            // Con alcance restringido, «no existe» y «es de otra unidad» se responden igual:
+            // probar identificadores no sirve para averiguar qué aparatos hay en otras unidades.
+            throw new ReglaNegocioException(
+                await alcance.PlantasVisiblesAsync(cancelacion).ConfigureAwait(false) is null
+                    ? "El marcador indicado no existe. Regístrelo en Catálogos → Marcadores."
+                    : MensajeSinAccesoAlAparato);
+        }
+
+        // El control de acceso va primero y se hace contra la planta REAL del aparato, la que
+        // consta en el catálogo, y no contra la unidad que declara quien carga: el formulario
+        // (planta y equipo) llega del cliente y un envío manipulado puede declarar cualquiera.
+        // Se resuelve antes de leer una sola línea del archivo, así que un rechazo no deja nada
+        // escrito ni aprendido (serie del equipo, importación, marcaciones).
+        if (!await alcance.PuedeVerPlantaAsync(equipo.PlantaId, cancelacion).ConfigureAwait(false)
+            || !await alcance.PuedeVerPlantaAsync(plantaId, cancelacion).ConfigureAwait(false))
+        {
+            throw new ReglaNegocioException(MensajeSinAccesoAlAparato);
+        }
 
         if (!equipo.Activo)
         {
@@ -1012,13 +1088,22 @@ internal sealed class ServicioImportacion(
         var duenio = (await contexto.EquiposMarcador
                 .AsNoTracking()
                 .Where(e => e.Serie != null && e.Id != equipo.Id)
-                .Select(e => new { e.Nombre, e.Serie })
+                .Select(e => new { e.Nombre, e.Serie, e.PlantaId })
                 .ToListAsync(cancelacion)
                 .ConfigureAwait(false))
             .FirstOrDefault(e => string.Equals(e.Serie!.Trim(), serie, StringComparison.OrdinalIgnoreCase));
 
         if (duenio is not null)
         {
+            // El aparato dueño de la serie puede ser de una unidad que quien carga no gestiona: se rechaza igual
+            // (atribuiría el archivo a otro personal), pero sin nombrar un aparato ajeno.
+            if (!await alcance.PuedeVerPlantaAsync(duenio.PlantaId, cancelacion).ConfigureAwait(false))
+            {
+                throw new ReglaNegocioException(
+                    $"El archivo lo generó {AparatoDeUnidadAjena}, pero se declaró '{equipo.Nombre}'. " +
+                    "Verifique el marcador del que se extrajo: con otro equipo, cada número se atribuiría a otra persona.");
+            }
+
             throw new ReglaNegocioException(
                 $"El archivo lo generó el equipo '{duenio.Nombre}' (serie '{serie}'), pero se declaró " +
                 $"'{equipo.Nombre}'. Cárguelo eligiendo '{duenio.Nombre}': con otro equipo, cada número " +
@@ -1097,15 +1182,16 @@ internal sealed class ServicioImportacion(
             return null;
         }
 
-        var nombre = await contexto.EquiposMarcador
+        var otro = await contexto.EquiposMarcador
             .AsNoTracking()
             .Where(e => e.Id == elegido.EquipoId)
-            .Select(e => e.Nombre)
+            .Select(e => new { e.Nombre, e.PlantaId })
             .FirstAsync(cancelacion)
             .ConfigureAwait(false);
 
         return new CoincidenciaConOtroEquipo(
-            nombre,
+            otro.Nombre,
+            otro.PlantaId,
             elegido.Coincidentes.Count,
             elegido.Comparadas,
             DateOnly.FromDateTime(elegido.Coincidentes.Min(c => c.Item2)),
@@ -1127,7 +1213,7 @@ internal sealed class ServicioImportacion(
             .AsNoTracking()
             .Where(i => i.HashContenido == hash && !i.Anulada && i.EquipoId != equipoId)
             .OrderByDescending(i => i.FechaCarga)
-            .Select(i => new CargaVigenteEnOtroEquipo(i.Equipo!.Nombre, i.FechaCarga, i.CargadoPorUsuario))
+            .Select(i => new CargaVigenteEnOtroEquipo(i.Equipo!.Nombre, i.Equipo.PlantaId, i.FechaCarga, i.CargadoPorUsuario))
             .FirstOrDefaultAsync(cancelacion);
 
     private static async Task<string> CalcularHashAsync(Stream contenido, CancellationToken cancelacion)
@@ -1146,10 +1232,11 @@ internal sealed class ServicioImportacion(
 
     private sealed record SinAsignar(IdMarcadorSinAsignar Resumen, int PrimeraLinea);
 
-    private sealed record CargaVigenteEnOtroEquipo(string Equipo, DateTime FechaCarga, string CargadoPorUsuario);
+    private sealed record CargaVigenteEnOtroEquipo(string Equipo, long PlantaId, DateTime FechaCarga, string CargadoPorUsuario);
 
     private sealed record CoincidenciaConOtroEquipo(
         string Equipo,
+        long PlantaId,
         int Coincidentes,
         int Comparadas,
         DateOnly Desde,

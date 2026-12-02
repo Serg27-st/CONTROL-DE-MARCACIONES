@@ -218,6 +218,37 @@ public sealed class ReingresarTrabajadorVm
 }
 
 /// <summary>
+/// Formulario para pedir y previsualizar la reasignación de un código biométrico entre
+/// trabajadores. Un único modelo cubre el formulario inicial y, tras previsualizar, la
+/// pantalla de confirmación: los campos de la solicitud viajan ocultos de un paso al otro.
+/// </summary>
+public sealed class ReasignarMarcadorVm
+{
+    public long? EquipoId { get; set; }
+
+    public string? Codigo { get; set; }
+
+    /// <summary>
+    /// Lo que el usuario escribe para encontrar al receptor: documento, apellidos o
+    /// nombres. Se resuelve en el servidor contra la búsqueda rápida ya existente de
+    /// Personal.
+    /// </summary>
+    public string? ReceptorBusqueda { get; set; }
+
+    public long? TrabajadorReceptorId { get; set; }
+
+    public DateOnly FechaEfectiva { get; set; } = DateOnly.FromDateTime(DateTime.Now).AddDays(1);
+
+    public IReadOnlyList<EquipoOpcionDto> Equipos { get; set; } = [];
+
+    /// <summary>Presente solo después de previsualizar con éxito.</summary>
+    public PrevisualizacionReasignacionMarcador? Previsualizacion { get; set; }
+
+    /// <summary>Huella que hay que reenviar sin cambios al confirmar.</summary>
+    public string? Huella { get; set; }
+}
+
+/// <summary>
 /// Modelo de la pantalla de carga masiva.
 /// </summary>
 public sealed class CargaMasivaVm

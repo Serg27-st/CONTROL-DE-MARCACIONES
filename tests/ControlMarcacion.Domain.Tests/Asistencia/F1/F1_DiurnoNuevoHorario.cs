@@ -142,46 +142,38 @@ public class F1_DiurnoNuevoHorario
     // F1-DIU-06 ---------------------------------------------------------
 
     /// <summary>
-    /// 07:00–17:36: el exceso (15 min) alcanza el umbral y debería producir 15 min de HE25.
-    /// <b>El motor actual devuelve HE=0</b> porque descuenta el refrigerio del tramo
-    /// ordinario (brutos=636, trabajados=591, antesDelCorte=621 → ordinarios=min(591,621)=591,
-    /// extras=0). La expectativa del negocio (576 ordinarios + 15 HE25) queda en F2 cuando
-    /// se introduzca la ventana horaria de refrigerio para proteger el reparto por tramo.
+    /// 07:00–17:36: el exceso (15 min) alcanza el umbral y produce 15 min de HE25. El motor
+    /// resta el refrigerio escalar del tramo ordinario, así que 576 son ordinarios y los 15
+    /// posteriores a 17:21 van a HE25.
     /// </summary>
     [Fact]
-    public void F1_DIU_06_umbral_alcanzado_15_min_comportamiento_actual_no_imputa_HE()
+    public void F1_DIU_06_umbral_alcanzado_15_min_reconoce_HE25()
     {
         var r = CalculadoraTareo.Calcular(F1_FixturesTurnos.Entrada(
             D, F1_FixturesTurnos.DiuNuevo(),
             marcaciones: [new DateTime(2026, 7, 1, 7, 0, 0), new DateTime(2026, 7, 1, 17, 36, 0)]));
 
-        // Brecha F documentada: el motor actual no atribuye los 15 min como HE25 porque el
-        // refrigerio escalar se los come dentro del tramo ordinario.
-        r.MinutosExtra25.ShouldBe(0);
-        r.MinutosExtra35.ShouldBe(0);
         r.MinutosTrabajados.ShouldBe(591);
-        r.MinutosOrdinarios.ShouldBe(591);
+        r.MinutosOrdinarios.ShouldBe(576);
+        r.MinutosExtra25.ShouldBe(15);
+        r.MinutosExtra35.ShouldBe(0);
     }
 
     // F1-DIU-07 ---------------------------------------------------------
 
     /// <summary>
-    /// 07:00–19:00 (1h39min posteriores al fin del turno).
-    /// Expectativa negocio: 576 ordinarios + 99 HE25. <b>Motor actual</b>: 621 ordinarios + 54
-    /// HE25 (la misma brecha F: el refrigerio escalar se absorbe en el tramo ordinario).
+    /// 07:00–19:00: 99 min físicos sobre 17:21. Ordinarios 576, HE25 99 (≤ 120).
     /// </summary>
     [Fact]
-    public void F1_DIU_07_salida_19_00_comportamiento_actual_reparte_mal_el_refrigerio()
+    public void F1_DIU_07_salida_19_00_reparte_bien_el_refrigerio()
     {
         var r = CalculadoraTareo.Calcular(F1_FixturesTurnos.Entrada(
             D, F1_FixturesTurnos.DiuNuevo(),
             marcaciones: [new DateTime(2026, 7, 1, 7, 0, 0), new DateTime(2026, 7, 1, 19, 0, 0)]));
 
         r.MinutosTrabajados.ShouldBe(675);
-        // Brecha F: el reparto reconoce 621 min antes del corte como ordinarios en vez de
-        // 576. Extras=trabajados-ordinarios=54 en vez de 99.
-        r.MinutosOrdinarios.ShouldBe(621);
-        r.MinutosExtra25.ShouldBe(54);
+        r.MinutosOrdinarios.ShouldBe(576);
+        r.MinutosExtra25.ShouldBe(99);
         r.MinutosExtra35.ShouldBe(0);
     }
 }

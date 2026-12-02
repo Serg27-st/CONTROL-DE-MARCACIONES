@@ -288,9 +288,13 @@ internal sealed class ServicioDescansosSustitutorios(
         DateOnly descanso,
         CancellationToken cancelacion)
     {
+        // Solo periodos ACTIVOS, como el resto de búsquedas «periodo de esta fecha»: la baja de un periodo
+        // libera su rango (ServicioPeriodos.GuardarAsync), así que uno inactivo puede solaparse con el activo
+        // y, sin este filtro, SingleOrDefault fallaba con un 500 (F5-C3.1, D1).
         var periodos = await contexto.Periodos
-            .Where(p => (p.FechaInicio <= origen && p.FechaFin >= origen)
-                        || (p.FechaInicio <= descanso && p.FechaFin >= descanso))
+            .Where(p => p.Activo
+                        && ((p.FechaInicio <= origen && p.FechaFin >= origen)
+                            || (p.FechaInicio <= descanso && p.FechaFin >= descanso)))
             .ToListAsync(cancelacion)
             .ConfigureAwait(false);
 

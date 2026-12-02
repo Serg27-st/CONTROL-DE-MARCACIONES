@@ -210,12 +210,13 @@ public sealed class ConciliadorProgramacionTests : IDisposable
     private EntradaProgramacion Entrada(
         string documento, DateOnly? desde, DateOnly? hasta, DateOnly? fecha,
         string? codigo, string? nombre, TimeOnly? horaInicio, TimeOnly? horaFin,
-        int? refrigerio, bool nocturno, TipoDiaProgramacion tipo, int fila = 1) =>
-        new(fila, "DNI", documento,
-            contexto.Empresas.AsNoTracking().First(e => e.Activo).Codigo,
-            contexto.Plantas.AsNoTracking().First(p => p.Activo).Codigo,
-            desde, hasta, fecha, codigo, nombre, horaInicio, horaFin,
-            refrigerio, nocturno, tipo, "FIJO");
+        int? refrigerio, bool nocturno, TipoDiaProgramacion tipo, int fila = 1)
+    {
+        var empresa = contexto.Empresas.AsNoTracking().First(e => e.Activo);
+        var planta = contexto.Plantas.AsNoTracking().First(p => p.EmpresaId == empresa.Id && p.Activo);
+        return new(fila, "DNI", documento, empresa.Codigo, planta.Codigo, desde, hasta, fecha,
+            codigo, nombre, horaInicio, horaFin, refrigerio, nocturno, tipo, "FIJO");
+    }
 
     private async Task<Trabajador> CrearTrabajadorAsync(string documento, bool conTurno)
     {
@@ -499,9 +500,8 @@ public sealed class ConciliadorProgramacionTests : IDisposable
     [Fact]
     public async Task SEC08_alcance_autorizado_permite_planta_correcta()
     {
-        await CrearTrabajadorAsync("92000008", conTurno: false);
+        var trabajador = await CrearTrabajadorAsync("92000008", conTurno: false);
         var turno = await contexto.Turnos.AsNoTracking().FirstAsync(t => t.Activo);
-        var planta = await contexto.Plantas.AsNoTracking().FirstAsync(p => p.Activo);
         var entradas = new List<EntradaProgramacion>
         {
             Entrada("92000008", null, null, Inicio,
@@ -509,7 +509,7 @@ public sealed class ConciliadorProgramacionTests : IDisposable
                 turno.MinutosRefrigerio, false, TipoDiaProgramacion.Trabajo)
         };
 
-        var resultado = await Conciliador().PrevisualizarAsync(entradas, "sec08", [planta.Id]);
+        var resultado = await Conciliador().PrevisualizarAsync(entradas, "sec08", [trabajador.PlantaId]);
 
         resultado.PuedeConfirmar.ShouldBeTrue();
         resultado.Conflictos.ShouldBe(0);

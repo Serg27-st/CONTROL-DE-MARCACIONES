@@ -70,5 +70,12 @@ public enum ComportamientoAusencia
     Subsidiada = 3,
 
     /// <summary>Permiso parcial dentro de la jornada.</summary>
-    PermisoParcial = 4
+    PermisoParcial = 4,
+
+    /// <summary>
+    /// Movilidad empresarial que llegó tarde y fue autorizada: además de perdonar la tardanza,
+    /// acredita como jornada ordinaria los minutos que cubre la ventana autorizada. Es un
+    /// permiso por horas (<see cref="TipoAusencia.EsPorHoras"/>).
+    /// </summary>
+    MovilidadEmpresarial = 5
 }

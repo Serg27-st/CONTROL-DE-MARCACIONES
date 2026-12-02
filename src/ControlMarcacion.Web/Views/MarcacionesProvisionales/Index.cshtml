@@ -9,6 +9,29 @@
     var identificadoresSinVincular = jornadasConMarcacion.Where(j => !j.TrabajadorId.HasValue).ToList();
     var jornadasSinMarcacion = (resultado?.Jornadas ?? [])
         .Where(j => j.CantidadMarcaciones == 0 && j.TrabajadorId.HasValue).ToList();
+
+    // Clase de color por turno: determinista por el código del turno (no por su nombre
+    // ni por el orden en que aparece en la tabla), sin lista de turnos conocidos. Un
+    // turno nuevo en el catálogo cae en uno de los 8 colores de sitio.css (.pmv-turno-0
+    // a .pmv-turno-7) sin tocar esta vista ni esa hoja de estilos. Sin turno asignado
+    // (código vacío) usa .pmv-turno-ninguno, el color neutro.
+    const int ColoresPorTurno = 8;
+    static string ClaseColorTurno(string? codigoTurno)
+    {
+        if (string.IsNullOrWhiteSpace(codigoTurno))
+        {
+            return "pmv-turno-ninguno";
+        }
+
+        var hash = 2166136261u; // FNV-1a: estable entre ejecuciones, a diferencia de GetHashCode().
+        foreach (var caracter in codigoTurno)
+        {
+            hash ^= caracter;
+            hash *= 16777619u;
+        }
+
+        return $"pmv-turno-{hash % ColoresPorTurno}";
+    }
 }
 
 <div class="pmv-pagina">
@@ -235,18 +258,18 @@
                     <div class="tabla-contenedor pmv-tabla-contenedor">
                         <table id="pmv-tabla-resultados" class="tabla pmv-tabla" data-pmv-tabla>
                             <caption class="sr-only">Marcaciones con trabajador vinculado</caption>
-                            <thead><tr><th>Fecha</th><th>ID marcador</th><th>DNI</th><th>Trabajador</th><th>Ingreso</th><th>Salida</th><th>Turno</th><th>Unidad</th><th>Área / C. costo</th><th>Observación</th></tr></thead>
+                            <thead><tr><th>Fecha</th><th>ID marcador</th><th>DNI</th><th>Trabajador</th><th>Marcación 1</th><th>Marcación 2</th><th>Turno</th><th>Unidad</th><th>Área / C. costo</th><th>Observación</th></tr></thead>
                             <tbody>
                                 @foreach (var j in marcacionesVinculadas)
                                 {
-                                    <tr data-pmv-fila>
+                                    <tr data-pmv-fila class="@ClaseColorTurno(j.TurnoCodigo)">
                                         <td>@j.Fecha.ToString("dd/MM/yyyy")</td>
                                         <td class="pmv-identificador">@j.IdMarcador</td>
                                         <td>@(j.NumeroDocumento ?? "—")</td>
                                         <td><strong>@(string.Join(" ", new[] { j.ApellidoPaterno, j.ApellidoMaterno }.Where(x => !string.IsNullOrWhiteSpace(x))))</strong><small>@(j.Nombres ?? "—")</small></td>
                                         <td>@(j.HoraIngreso?.ToString("HH:mm") ?? "—")</td>
                                         <td>@(j.HoraSalida?.ToString("HH:mm") ?? "—")</td>
-                                        <td title="@j.TurnoCodigo">@(j.TurnoNombre ?? "—")</td>
+                                        <td class="pmv-turno-celda" title="@j.TurnoCodigo">@(j.TurnoNombre ?? "—")</td>
                                         <td>@(j.Planta ?? "—")</td>
                                         <td>@(j.Area ?? "—") @if (!string.IsNullOrWhiteSpace(j.CentroCosto)) { <small>@j.CentroCosto</small> }</td>
                                         <td class="texto-secundario">@(j.Observacion ?? "—")</td>

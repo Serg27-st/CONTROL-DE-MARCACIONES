@@ -4,6 +4,7 @@ using ControlMarcacion.Domain.Marcaciones;
 using ControlMarcacion.Domain.Personal;
 using ControlMarcacion.Infrastructure.Persistencia;
 using ControlMarcacion.Infrastructure.Persistencia.Servicios;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Shouldly;
 using Xunit;
@@ -20,9 +21,6 @@ namespace ControlMarcacion.Infrastructure.Tests.Marcaciones;
 /// </remarks>
 public sealed class CargaAnuladaNoCuentaTests : IDisposable
 {
-    /// <summary>Aparato de las marcaciones de prueba.</summary>
-    private const long EquipoDePrueba = 1;
-
     private const long PlantaP01 = 3;
     private const long PuestoOperario = 1;
     private const long EmpresaOutsourcing = 2;
@@ -30,22 +28,38 @@ public sealed class CargaAnuladaNoCuentaTests : IDisposable
     private const long PeriodoJulio2026 = 1;
     private const long TurnoDiurno = 1;
 
+    // Sobre SQLite en memoria y no InMemory: RecalcularPeriodoAsync escribe dentro de una transacción SQLite
+    // (EjecutarEscrituraSqliteAsync) y el proveedor InMemory no admite los métodos relacionales (F5-C3.2).
+    private readonly SqliteConnection conexion = new("Data Source=:memory:");
     private readonly MarcacionDbContext contexto;
     private readonly ServicioCalculoTareo servicio;
 
+    /// <summary>Aparato de las marcaciones de prueba: se crea aquí porque sobre SQLite la clave foránea se exige.</summary>
+    private readonly long equipoDePrueba;
+
     public CargaAnuladaNoCuentaTests()
     {
+        conexion.Open();
         var opciones = new DbContextOptionsBuilder<MarcacionDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .UseSqlite(conexion)
             .Options;
 
         contexto = new MarcacionDbContext(opciones);
         contexto.Database.EnsureCreated();
 
+        var equipo = new EquipoMarcador { Codigo = "P01-AN", Nombre = "Planta 1 anulaciones", PlantaId = PlantaP01, Activo = true };
+        contexto.EquiposMarcador.Add(equipo);
+        contexto.SaveChanges();
+        equipoDePrueba = equipo.Id;
+
         servicio = new ServicioCalculoTareo(contexto, new AlcanceSinRestriccion(), CoberturaDePrueba.TodoCargado(), NullLogger<ServicioCalculoTareo>.Instance);
     }
 
-    public void Dispose() => contexto.Dispose();
+    public void Dispose()
+    {
+        contexto.Dispose();
+        conexion.Dispose();
+    }
 
     [Fact]
     public async Task Las_marcaciones_de_una_carga_anulada_no_producen_jornada()
@@ -150,6 +164,8 @@ public sealed class CargaAnuladaNoCuentaTests : IDisposable
     {
         var carga = new ImportacionMarcador
         {
+            // Sobre SQLite la clave foránea al aparato se exige de verdad (InMemory no lo hacía).
+            EquipoId = equipoDePrueba,
             NombreArchivo = "prueba.txt",
             HashContenido = new string('b', 64),
             FechaCarga = new DateTime(2026, 8, 1, 9, 0, 0),
@@ -174,7 +190,7 @@ public sealed class CargaAnuladaNoCuentaTests : IDisposable
         {
             await contexto.MarcacionesCrudas.AddAsync(new MarcacionCruda
             {
-                EquipoId = EquipoDePrueba,
+                EquipoId = equipoDePrueba,
                 IdMarcador = NumeroDe(trabajadorId),
                 FechaHora = momento,
                 ImportacionId = cargaId
@@ -201,7 +217,7 @@ public sealed class CargaAnuladaNoCuentaTests : IDisposable
         await contexto.AsignacionesMarcador.AddAsync(new AsignacionMarcador
         {
             TrabajadorId = trabajadorId,
-            EquipoId = EquipoDePrueba,
+            EquipoId = equipoDePrueba,
             IdMarcador = NumeroDe(trabajadorId),
             FechaInicio = new DateOnly(2020, 1, 1)
         }, CancellationToken.None);

@@ -7,6 +7,7 @@ using ControlMarcacion.Domain.Solicitudes;
 using ControlMarcacion.Infrastructure.Persistencia;
 using ControlMarcacion.Infrastructure.Persistencia.Consultas;
 using ControlMarcacion.Infrastructure.Persistencia.Servicios;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Shouldly;
 using Xunit;
@@ -29,19 +30,27 @@ public sealed class AislamientoPorPlantaTests : IDisposable
     private const long PlantaSulfonacion = 2;    // otra planta (basta con que sea distinta)
     private const long PeriodoJulio2026 = 1;     // periodo sembrado por DatosSemilla (abierto)
 
+    // Sobre SQLite en memoria y no InMemory: RecalcularPeriodoAsync escribe dentro de una transacción SQLite
+    // (EjecutarEscrituraSqliteAsync) y el proveedor InMemory no admite los métodos relacionales (F5-C3.2).
+    private readonly SqliteConnection conexion = new("Data Source=:memory:");
     private readonly MarcacionDbContext contexto;
 
     public AislamientoPorPlantaTests()
     {
+        conexion.Open();
         var opciones = new DbContextOptionsBuilder<MarcacionDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .UseSqlite(conexion)
             .Options;
 
         contexto = new MarcacionDbContext(opciones);
         contexto.Database.EnsureCreated();
     }
 
-    public void Dispose() => contexto.Dispose();
+    public void Dispose()
+    {
+        contexto.Dispose();
+        conexion.Dispose();
+    }
 
     // ------------------------------------------------------------------
     // Personal (ConsultaTrabajadores)

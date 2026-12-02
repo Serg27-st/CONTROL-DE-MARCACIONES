@@ -13,8 +13,7 @@ using Xunit;
 namespace ControlMarcacion.Infrastructure.Tests.Reportes;
 
 /// <summary>
-/// Cubre lo que se agregó en la segunda mitad de la Fase 5: Centro/Ceco desde Área/Sección,
-/// movilidad, asignación familiar, bono nocturno y reintegros manuales.
+/// Cubre Centro/Ceco, la separación temporal del resumen y los datos del tareo final.
 /// </summary>
 /// <remarks>
 /// Usa el proveedor InMemory de EF Core: <see cref="MarcacionDbContext.OnModelCreating"/>
@@ -165,55 +164,36 @@ public sealed class ServicioReportesTests : IDisposable
     }
 
     // ------------------------------------------------------------------
-    // Punto 5: bono nocturno, resuelto día por día
+    // F1: resumen temporal sin dependencias salariales
     // ------------------------------------------------------------------
 
     [Fact]
-    public async Task Bono_nocturno_usa_el_sueldo_vigente_de_cada_dia_no_uno_fijo_del_periodo()
+    public async Task E2E_07_Carmen_sin_sueldo_conserva_441_nocturnos_y_el_total_ordinario()
     {
-        var trabajadorId = await CrearTrabajadorAsync("55555555", "PRUEBA", "BONONOCTURNO");
-
-        // El sueldo cambia a mitad de mes: el día 10 debe usar 1000, el día 20 debe usar 1300.
-        await contexto.AsignacionesSueldo.AddRangeAsync(
-            new AsignacionSueldo
-            {
-                TrabajadorId = trabajadorId, SueldoBasicoMensual = 1000m,
-                FechaInicio = new DateOnly(2026, 7, 1), FechaFin = new DateOnly(2026, 7, 15)
-            },
-            new AsignacionSueldo
-            {
-                TrabajadorId = trabajadorId, SueldoBasicoMensual = 1300m,
-                FechaInicio = new DateOnly(2026, 7, 16), FechaFin = null
-            });
+        // El resumen no debe consultar ni salarios ni parámetros de valorización.
+        contexto.ParametrosLegales.RemoveRange(contexto.ParametrosLegales);
+        contexto.TasasSobretasa.RemoveRange(contexto.TasasSobretasa);
         await contexto.SaveChangesAsync(CancellationToken.None);
 
-        await AgregarTareoDiarioAsync(trabajadorId, new DateOnly(2026, 7, 10), EstadoTareo.Puntual,
-            conMarcacionReal: true, minutosTrabajados: 480, minutosNocturnos: 60);
-        await AgregarTareoDiarioAsync(trabajadorId, new DateOnly(2026, 7, 20), EstadoTareo.Puntual,
-            conMarcacionReal: true, minutosTrabajados: 480, minutosNocturnos: 120);
+        var alba = await CrearTrabajadorAsync("55555551", "ALBA", "E2E");
+        var bruno = await CrearTrabajadorAsync("55555552", "BRUNO", "E2E");
+        var carmen = await CrearTrabajadorAsync("55555553", "CARMEN", "E2E");
+        var dario = await CrearTrabajadorAsync("55555554", "DARIO", "E2E");
+
+        await AgregarTareoDiarioAsync(alba, new DateOnly(2026, 7, 10), EstadoTareo.Puntual,
+            conMarcacionReal: true, minutosTrabajados: 576);
+        await AgregarTareoDiarioAsync(bruno, new DateOnly(2026, 7, 10), EstadoTareo.Puntual,
+            conMarcacionReal: true, minutosTrabajados: 576);
+        await AgregarTareoDiarioAsync(carmen, new DateOnly(2026, 7, 10), EstadoTareo.Puntual,
+            conMarcacionReal: true, minutosTrabajados: 576, minutosNocturnos: 441);
+        await AgregarTareoDiarioAsync(dario, new DateOnly(2026, 7, 10), EstadoTareo.Puntual,
+            conMarcacionReal: true, minutosTrabajados: 576);
 
         var resumen = await servicio.ResumenTareoAsync(Filtro(), CancellationToken.None);
 
-        var esperado = CalculadoraBonoNocturno.BonoDiario(1130m, 35m, 1000m, 31)
-                       + CalculadoraBonoNocturno.BonoDiario(1130m, 35m, 1300m, 31);
-
-        resumen.Single(r => r.TrabajadorId == trabajadorId).MontoBonoNocturno.ShouldBe(esperado);
-    }
-
-    [Fact]
-    public async Task Bono_nocturno_falla_si_el_trabajador_no_tiene_sueldo_basico_asignado()
-    {
-        var trabajadorId = await CrearTrabajadorAsync("66666666", "PRUEBA", "SINSUELDO");
-
-        // Minutos en franja nocturna, pero SIN ninguna AsignacionSueldo: no hay con qué
-        // calcular el piso. Debe fallar, no asumir sueldo 0 (que dispararía el bono al alza).
-        await AgregarTareoDiarioAsync(trabajadorId, new DateOnly(2026, 7, 10), EstadoTareo.Puntual,
-            conMarcacionReal: true, minutosTrabajados: 480, minutosNocturnos: 60);
-
-        var excepcion = await Should.ThrowAsync<ReglaNegocioException>(
-            () => servicio.ResumenTareoAsync(Filtro(), CancellationToken.None));
-
-        excepcion.Message.ShouldContain("sueldo básico");
+        resumen.Count.ShouldBe(4);
+        resumen.Sum(r => r.MinutosOrdinarios).ShouldBe(2304);
+        resumen.Single(r => r.TrabajadorId == carmen).MinutosNocturnos.ShouldBe(441);
     }
 
     // ------------------------------------------------------------------

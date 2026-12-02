@@ -37,6 +37,12 @@ public sealed record ProgramacionCuadrillaDto(
     string? RegistradoPor,
     DateTime RegistradoEn)
 {
+    public ModalidadProgramacionCuadrilla Modalidad { get; init; }
+
+    public TipoVigenciaProgramacionCuadrilla TipoVigencia { get; init; }
+
+    public long? ProgramacionOrigenId { get; init; }
+
     /// <summary>«DIU 14 d → DESCANSO PROGRAMADO → NOC 7 d».</summary>
     public string Ciclo => string.Join(" → ", Tramos.Select(t => t.Descripcion));
 
@@ -89,9 +95,20 @@ public sealed record TramoProgramadoRequest
     public int? Dias { get; init; }
 }
 
-/// <summary>
-/// Programa el ciclo de la cuadrilla desde una fecha: ese día empieza el primer tramo.
-/// </summary>
+/// <summary>Patrón de cuatro semanas con un descanso semanal explícito.</summary>
+public sealed record PlantillaSemanalCuadrillaRequest(
+    long TurnoDiurnoId,
+    long TurnoNocturnoId,
+    DayOfWeek DiaDescanso = DayOfWeek.Sunday);
+
+/// <summary>Decisión sobre la fase de una programación que se reemplaza.</summary>
+public enum DecisionFaseRotacion
+{
+    Conservar = 0,
+    Reiniciar = 1
+}
+
+/// <summary>Programa una secuencia finita o un patrón recurrente desde una fecha.</summary>
 public sealed record ProgramarCuadrillaRequest
 {
     public long CuadrillaId { get; init; }
@@ -99,8 +116,33 @@ public sealed record ProgramarCuadrillaRequest
     [Required(ErrorMessage = "Indique desde qué fecha rige el ciclo.")]
     public DateOnly? Desde { get; init; }
 
+    /// <summary>Omitirla conserva el contrato anterior para secuencias finitas.</summary>
+    public ModalidadProgramacionCuadrilla? Modalidad { get; init; }
+
+    public DecisionFaseRotacion Fase { get; init; }
+
+    /// <summary>Habitual para un cambio permanente. Temporal exige un último día.</summary>
+    public TipoVigenciaProgramacionCuadrilla TipoVigencia { get; init; }
+
+    /// <summary>Último día incluido. Es obligatorio para temporales de ambas modalidades.</summary>
+    public DateOnly? Hasta { get; init; }
+
+    /// <summary>Ancla del alta o reinicio. Una plantilla semanal requiere un lunes.</summary>
+    public DateOnly? FechaAncla { get; init; }
+
+    public PlantillaSemanalCuadrillaRequest? PlantillaSemanal { get; init; }
+
     public IReadOnlyList<TramoProgramadoRequest> Tramos { get; init; } = [];
 }
+
+public sealed record IntervaloSustitucionDto(long ProgramacionId, DateOnly Desde, DateOnly? Hasta);
+
+public sealed record ResultadoSustitucionTemporalDto(
+    long SustitucionId,
+    IntervaloSustitucionDto Reemplazo,
+    IReadOnlyList<IntervaloSustitucionDto> Conservados,
+    IReadOnlyList<IntervaloSustitucionDto> Desplazados,
+    IReadOnlyList<IntervaloSustitucionDto> Retornos);
 
 /// <summary>
 /// Corre la rotación de la cuadrilla desde una fecha: el mismo ciclo, adelantado o atrasado

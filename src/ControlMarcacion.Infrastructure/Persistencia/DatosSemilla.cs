@@ -405,36 +405,49 @@ private static readonly DateTime Origen = new(2026, 1, 1, 0, 0, 0, DateTimeKind.
 
     private static void SembrarTurnos(ModelBuilder modelBuilder)
     {
-        // ✅ Refrigerio confirmado por GCA: en TODOS los turnos el refrigerio es tiempo
-        // pagado, se computa como hora de labor y por tanto no se descuenta de la jornada.
-        // De ahí el 0 en los cinco turnos.
+        // Configuración vigente desde 06/11/2026 (aprobada por GCA):
+        //   DIU 07:00–17:21, refrigerio 45 min, jornada ordinaria 576 min, tolerancia 0.
+        //   NOC 19:00–05:21 (día siguiente), refrigerio 45 min, jornada 576 min, tolerancia 0.
         //
-        // El campo NO se elimina y la pantalla de Turnos lo sigue exponiendo: la política
-        // es de GCA, no una ley, y si algún día un turno pasara a tener refrigerio no
-        // remunerado debe resolverse con un UPDATE y no con un despliegue. El motor ya lo
-        // trata como dato (`brutos - MinutosRefrigerio`), así que con 0 la resta no hace
-        // nada y no hubo que tocar el cálculo.
+        // El refrigerio deja de ser 0: la política anterior lo trataba como tiempo pagado
+        // ("se computa como hora de labor") y por eso no se descontaba; la nueva política
+        // separa 45 min de refrigerio NO remunerado, que el motor resta de la jornada total.
+        // La política es dato del catálogo, no código, así que un turno que mañana vuelva
+        // al refrigerio pagado se resuelve con un UPDATE o con una nueva VersionTurno.
         //
-        // Consecuencia, para que quede a la vista: una jornada de 12 h pasa de 660 a 720
-        // minutos efectivos, y sus horas extras de 180 a 240 (120 al 25 % y 120 al 35 %).
-        //
-        // ⚠️ Los minutos de tolerancia siguen siendo un supuesto inicial pendiente de
-        // confirmar con GCA.
+        // La tolerancia pasa a 0 porque la audit de 06/11/2026 confirmó que el motor L-V
+        // no la usaba como perdón (sólo la ventana de recuperación en régimen rotativo la
+        // consulta). Dejarla en 5 insinuaba un perdón que el cálculo no aplicaba.
         //
         // Las ventanas de anticipación arrancan en 15 min para la entrada y 5 para la
         // salida, según lo indicado por GCA. Se siembran explícitas y no por omisión para
         // que el valor esté a la vista de quien lea la semilla, y son editables por turno
         // desde el catálogo.
+        //
+        // DIU amplía su ventana de entrada a 45 min (06:15–07:00) desde el 06/11/2026: las
+        // marcaciones en esa franja se aceptan como entradas del turno sin generar HE,
+        // dejando el cómputo ordinario anclado en 07:00 y la tolerancia en 0. La versión
+        // HISTÓRICA de DIU (< 06/11/2026) conserva la ventana de 15 min para no reescribir
+        // los meses anteriores, y NOC mantiene 15 min siempre.
         const int AnticipacionEntrada = 15;
+        const int AnticipacionEntradaDiuAmpliada = 45;
         const int AnticipacionSalida = 5;
+
+        // Fecha a partir de la cual rige la configuración corregida. La versión histórica
+        // de DIU y NOC (17:22 / 05:22 / refrigerio 0 / jornada 480) se cierra el día previo
+        // y queda viva como vigencia por fecha: los recálculos de meses anteriores —y los
+        // tests de aceptación con fechas < 06/11/2026— siguen produciendo el mismo
+        // resultado. Es lo que permite corregir la política sin reescribir el pasado.
+        var vigenciaCorregida = new DateOnly(2026, 11, 6);
+        var fechaFinHistorica = vigenciaCorregida.AddDays(-1);
 
         modelBuilder.Entity<Turno>().HasData(
             new Turno
             {
                 Id = 1, Codigo = "DIU", Nombre = "Diurno",
-                HoraInicio = new TimeOnly(7, 0), HoraFin = new TimeOnly(17, 22),
-                MinutosRefrigerio = 0, MinutosTolerancia = 5, MinutosJornadaOrdinaria = 480,
-                MinutosAnticipacionEntrada = AnticipacionEntrada,
+                HoraInicio = new TimeOnly(7, 0), HoraFin = new TimeOnly(17, 21),
+                MinutosRefrigerio = 45, MinutosTolerancia = 0, MinutosJornadaOrdinaria = 576,
+                MinutosAnticipacionEntrada = AnticipacionEntradaDiuAmpliada,
                 MinutosAnticipacionSalida = AnticipacionSalida,
                 DiasAplicables = DiasSemana.LunesASabado, Activo = true, CreadoEn = Origen
             },
@@ -442,8 +455,8 @@ private static readonly DateTime Origen = new(2026, 1, 1, 0, 0, 0, DateTimeKind.
             {
                 // Cruza medianoche: la jornada se imputa al día de INICIO del turno.
                 Id = 2, Codigo = "NOC", Nombre = "Nocturno",
-                HoraInicio = new TimeOnly(19, 0), HoraFin = new TimeOnly(5, 22),
-                MinutosRefrigerio = 0, MinutosTolerancia = 5, MinutosJornadaOrdinaria = 480,
+                HoraInicio = new TimeOnly(19, 0), HoraFin = new TimeOnly(5, 21),
+                MinutosRefrigerio = 45, MinutosTolerancia = 0, MinutosJornadaOrdinaria = 576,
                 MinutosAnticipacionEntrada = AnticipacionEntrada,
                 MinutosAnticipacionSalida = AnticipacionSalida,
                 DiasAplicables = DiasSemana.LunesASabado, Activo = true, CreadoEn = Origen
@@ -487,7 +500,13 @@ private static readonly DateTime Origen = new(2026, 1, 1, 0, 0, 0, DateTimeKind.
         // valores de hoy — justo el defecto que la vigencia viene a cerrar—. Por eso se
         // siembran las cinco aquí y no solo en la migración: las pruebas crean la base con
         // EnsureCreated, que no ejecuta migraciones.
-        SembrarVersionesDeTurno(modelBuilder, AnticipacionEntrada, AnticipacionSalida);
+        //
+        // DIU y NOC llevan además una SEGUNDA versión desde 06/11/2026 con los horarios
+        // corregidos. La histórica (Id 1 y 2) queda cerrada el 05/11/2026 para preservar
+        // los resultados de los meses anteriores — vigencia por fecha—.
+        SembrarVersionesDeTurno(modelBuilder, AnticipacionEntrada,
+            AnticipacionEntradaDiuAmpliada, AnticipacionSalida,
+            vigenciaCorregida, fechaFinHistorica);
 
         // Aparatos ZKTeco físicos. Un equipo por unidad, salvo Planta 1 (027) que tiene dos
         // —uno para apellidos A–L y otro para M–Z, ambos numerados 1..100—. Serie vacía a
@@ -506,15 +525,33 @@ private static readonly DateTime Origen = new(2026, 1, 1, 0, 0, 0, DateTimeKind.
     private static void SembrarVersionesDeTurno(
         ModelBuilder modelBuilder,
         int anticipacionEntrada,
-        int anticipacionSalida)
+        int anticipacionEntradaDiuAmpliada,
+        int anticipacionSalida,
+        DateOnly vigenciaCorregida,
+        DateOnly fechaFinHistorica)
     {
-        (long Id, long TurnoId, TimeOnly Inicio, TimeOnly Fin, DiasSemana Dias, bool Activo)[] versiones =
+        // Versiones HISTÓRICAS: lo que rigió antes de la corrección de 06/11/2026. DIU y
+        // NOC se cierran el día previo para que su resultado quede congelado; los demás
+        // turnos no cambian y mantienen la versión abierta (FechaFin = null) con los
+        // valores vigentes.
+        (long Id, long TurnoId, TimeOnly Inicio, TimeOnly Fin, int Refrigerio, int Tolerancia,
+         int Jornada, DiasSemana Dias, bool Activo, DateOnly? FechaFin)[] versiones =
         [
-            (1, 1, new TimeOnly(7, 0), new TimeOnly(17, 22), DiasSemana.LunesASabado, true),
-            (2, 2, new TimeOnly(19, 0), new TimeOnly(5, 22), DiasSemana.LunesASabado, true),
-            (3, 3, new TimeOnly(7, 0), new TimeOnly(15, 0), DiasSemana.Sabado, false),
-            (4, 4, new TimeOnly(7, 0), new TimeOnly(15, 0), DiasSemana.Domingo, false),
-            (5, 5, new TimeOnly(7, 0), new TimeOnly(19, 0), DiasSemana.Domingo, false)
+            (1, 1, new TimeOnly(7, 0),  new TimeOnly(17, 22), 0, 5, 480,
+                DiasSemana.LunesASabado, true, fechaFinHistorica),
+            (2, 2, new TimeOnly(19, 0), new TimeOnly(5, 22),  0, 5, 480,
+                DiasSemana.LunesASabado, true, fechaFinHistorica),
+            (3, 3, new TimeOnly(7, 0),  new TimeOnly(15, 0),  0, 5, 480,
+                DiasSemana.Sabado,       false, null),
+            (4, 4, new TimeOnly(7, 0),  new TimeOnly(15, 0),  0, 5, 480,
+                DiasSemana.Domingo,      false, null),
+            (5, 5, new TimeOnly(7, 0),  new TimeOnly(19, 0),  0, 5, 480,
+                DiasSemana.Domingo,      false, null),
+            // Versiones CORREGIDAS vigentes desde 06/11/2026.
+            (6, 1, new TimeOnly(7, 0),  new TimeOnly(17, 21), 45, 0, 576,
+                DiasSemana.LunesASabado, true, null),
+            (7, 2, new TimeOnly(19, 0), new TimeOnly(5, 21),  45, 0, 576,
+                DiasSemana.LunesASabado, true, null),
         ];
 
         modelBuilder.Entity<VersionTurno>().HasData(
@@ -522,14 +559,16 @@ private static readonly DateTime Origen = new(2026, 1, 1, 0, 0, 0, DateTimeKind.
             {
                 Id = v.Id,
                 TurnoId = v.TurnoId,
-                FechaInicio = VersionTurno.VigenciaOriginal,
-                FechaFin = null,
+                FechaInicio = v.Id >= 6 ? vigenciaCorregida : VersionTurno.VigenciaOriginal,
+                FechaFin = v.FechaFin,
                 HoraInicio = v.Inicio,
                 HoraFin = v.Fin,
-                MinutosRefrigerio = 0,
-                MinutosTolerancia = 5,
-                MinutosJornadaOrdinaria = 480,
-                MinutosAnticipacionEntrada = anticipacionEntrada,
+                MinutosRefrigerio = v.Refrigerio,
+                MinutosTolerancia = v.Tolerancia,
+                MinutosJornadaOrdinaria = v.Jornada,
+                MinutosAnticipacionEntrada = v.Id == 6
+                    ? anticipacionEntradaDiuAmpliada
+                    : anticipacionEntrada,
                 MinutosAnticipacionSalida = anticipacionSalida,
                 MinutosGraciaSalida = 0,
                 DiasAplicables = v.Dias,
@@ -649,20 +688,11 @@ private static readonly DateTime Origen = new(2026, 1, 1, 0, 0, 0, DateTimeKind.
 
     private static void SembrarPeriodos(ModelBuilder modelBuilder)
     {
-        // El periodo de julio 2026 es el del juego de datos de prueba del ZKTeco
-        // (`docs/04-juego-de-datos-julio-2026.md`). Nace abierto: el ciclo de cierre
-        // lo gobierna el mantenimiento de periodos.
-        modelBuilder.Entity<Periodo>().HasData(
-            new Periodo
-            {
-                Id = 1,
-                Codigo = "2026-07",
-                Nombre = "Julio 2026",
-                FechaInicio = new DateOnly(2026, 7, 1),
-                FechaFin = new DateOnly(2026, 7, 31),
-                Estado = EstadoPeriodo.Abierto,
-                Activo = true,
-                CreadoEn = Origen
-            });
+        // El periodo de julio 2026 que servía como juego de datos de prueba se retiró de
+        // la semilla: una instalación productiva arranca sin ningún periodo y el
+        // coordinador crea el primero desde el mantenimiento de periodos cuando
+        // corresponda. Instalaciones previas que ya tenían ese periodo lo conservan
+        // intacto (ver migración `EliminarSemillaPeriodoJulio2026`, condicional).
+        _ = modelBuilder;
     }
 }

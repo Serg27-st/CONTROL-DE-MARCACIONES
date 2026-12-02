@@ -82,6 +82,7 @@ public sealed class GraciaDeSalidaEnTurnosTests : IDisposable
         var guardado = await servicio.ObtenerAsync(Nocturno, CancellationToken.None);
 
         guardado!.MinutosGraciaSalida.ShouldBe(15);
-        guardado.LimiteGraciaSalida.ShouldBe(new TimeOnly(5, 37));
+        // NOC corregido (06/11/2026): HoraFin = 05:21 → gracia 15 min = 05:36.
+        guardado.LimiteGraciaSalida.ShouldBe(new TimeOnly(5, 36));
     }
 }

@@ -17,7 +17,7 @@ namespace ControlMarcacion.Infrastructure.Reportes;
 /// cuándo la generó, y si el periodo seguía abierto. Sin eso, un número en un Excel no
 /// tiene procedencia.
 /// </remarks>
-internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
+internal sealed partial class ExportadorReportesExcel : IExportadorReportesExcel
 {
     /// <summary>
     /// Fila de los títulos de columna: justo debajo de las 7 del bloque de trazabilidad.
@@ -34,9 +34,8 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
 
         EscribirEncabezado(
             hoja, metadatos, "Resumen de tareo mensual",
-            "Este reporte entrega minutos, horas y conteos de días. La columna \"Bono nocturno (S/.)\" " +
-            "es la única cifra en soles que calcula el sistema aquí (D.S. 007-2002-TR, art. 8); el resto " +
-            "de la remuneración sigue a cargo de planilla.");
+            "Este reporte entrega exclusivamente minutos, horas y conteos de días. Las columnas monetarias " +
+            "se conservan vacías por compatibilidad; todos los importes corresponden a Planillas.");
 
         string[] columnas =
         [
@@ -44,7 +43,8 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
             "Días puntual", "Días tardanza", "Días falta", "Días ausencia justificada",
             "Días incompleto", "Días no laborable trabajado",
             "Horas ordinarias", "Horas extra 25%", "Horas extra 35%", "Horas nocturnas",
-            "Horas de tardanza acumuladas", "Bono nocturno (S/.)", "Movilidad (S/.)"
+            "Horas de tardanza acumuladas", "Bono nocturno (S/.)", "Movilidad (S/.)",
+            "Horas extra 100%", "Horas trabajadas"
         ];
 
         EscribirTitulosColumna(hoja, columnas);
@@ -71,12 +71,11 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
             hoja.Cell(fila, col++).Value = r.HorasExtra25;
             hoja.Cell(fila, col++).Value = r.HorasExtra35;
             hoja.Cell(fila, col++).Value = r.HorasNocturnas;
-            hoja.Cell(fila, col++).Value = r.HorasTardanza;
-            hoja.Cell(fila, col).Value = r.MontoBonoNocturno;
-            hoja.Cell(fila, col).Style.NumberFormat.Format = "#,##0.00";
-            col++;
-            hoja.Cell(fila, col).Value = r.MontoMovilidad;
-            hoja.Cell(fila, col).Style.NumberFormat.Format = "#,##0.00";
+            hoja.Cell(fila, col).Value = r.HorasTardanza;
+            // Columnas 19 y 20: se conservan por compatibilidad con el formato, pero no se
+            // escriben. Una celda vacía significa "Planillas valoriza"; cero sería un importe.
+            hoja.Cell(fila, 21).Value = r.HorasExtra100;
+            hoja.Cell(fila, 22).Value = r.HorasTrabajadas;
             fila++;
         }
 
@@ -197,12 +196,32 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
         ArgumentNullException.ThrowIfNull(metadatos);
         ArgumentNullException.ThrowIfNull(tareo);
 
+        return ExportarTareoConPresentacionComun(
+            tareo,
+            incluirDatosNoCongelados: true,
+            hoja => EscribirHojaTrazabilidad(hoja, metadatos, tareo));
+    }
+
+    /// <summary>
+    /// Único generador visual del tareo de trabajo y de las versiones finales.
+    /// </summary>
+    /// <remarks>
+    /// Las tres hojas operativas siempre comparten nombres, columnas, anexos y estilos. La
+    /// procedencia se inyecta exclusivamente en <c>Trazabilidad</c>. Una versión histórica
+    /// pasa <paramref name="incluirDatosNoCongelados"/> en falso: conserva las columnas,
+    /// pero deja vacíos los conceptos que el snapshot vigente no guarda.
+    /// </remarks>
+    private static byte[] ExportarTareoConPresentacionComun(
+        TareoFinalDto tareo,
+        bool incluirDatosNoCongelados,
+        Action<IXLWorksheet> escribirTrazabilidad)
+    {
         using var libro = new XLWorkbook();
 
-        EscribirHojaTareo(libro.Worksheets.Add("Tareo"), tareo);
+        EscribirHojaTareo(libro.Worksheets.Add("Tareo"), tareo, incluirDatosNoCongelados);
         EscribirHojaDescansoMedico(libro.Worksheets.Add("Descanso Medico"), tareo);
         EscribirHojaVacacionesLicencias(libro.Worksheets.Add("Vacaciones-Licencias"), tareo);
-        EscribirHojaTrazabilidad(libro.Worksheets.Add("Trazabilidad"), metadatos, tareo);
+        escribirTrazabilidad(libro.Worksheets.Add("Trazabilidad"));
 
         return Guardar(libro);
     }
@@ -276,6 +295,22 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
     private const int FilaDatosTareo = 7;
 
     /// <summary>
+    /// Anchos A:BE del Excel estándar entregado por GCA. Son fijos para que una celda
+    /// histórica vacía no cambie el formato frente a la misma columna con un importe.
+    /// </summary>
+    private static readonly double[] AnchosTareoEstandar =
+    [
+        28.567768, 9.282054, 35.710625, 11.424911, 4.996339, 11.424911, 26.853482,
+        10.996339, 13, 9.140625, 13, 5.424911, 9.139196, 8.282054, 9.853482,
+        4.567768, 6.139196, 7.996339, 8.139196, 6.424911, 7.139196, 6.710625,
+        7.567768, 7.853482, 9.140625, 13, 13, 13, 4.567768, 11.139196,
+        4.567768, 13, 10.996339, 5.567768, 12.139196, 10.996339, 4.567768,
+        13, 13, 11.139196, 4.567768, 13, 13, 13, 12.139196, 4.567768,
+        13, 13, 6.139196, 8.282054, 17.710625, 17.282054, 12.424911, 13.996339,
+        13.710625, 10.567768, 15.996339
+    ];
+
+    /// <summary>
     /// Reproduce la hoja <c>Tareo</c> del archivo modelo: 57 columnas (A:BE) con títulos en
     /// tres niveles y los datos desde la fila 7.
     /// </summary>
@@ -285,13 +320,16 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
     /// aproximan con Área/Sección, porque eso produciría un código que en SAP no existe.
     /// Movilidad, asignación familiar y los 18 campos de reintegros ya se alimentan.
     ///
-    /// El bloque manual <c>Ausencias</c>/<c>Tardanza</c>/<c>Dias Efectivas</c>/
-    /// <c>Dias Pendientes</c>/<c>Dias Trabajados</c> se emite <b>vacío pero presente</b>, en
-    /// su posición exacta. En el archivo de GCA también viene vacío: lo carga planilla a
-    /// mano. Quitar la columna obligaría a rehacer su proceso; dejarla en cero mentiría
-    /// sobre un dato que nadie calculó.
+    /// El bloque <c>Ausencias</c>/<c>Tardanza</c>/<c>Dias Efectivas</c>/<c>Dias Pendientes</c> se
+    /// emite <b>vacío pero presente</b>, en su posición exacta. En el archivo de GCA también viene
+    /// vacío: lo carga planilla a mano. Quitar la columna obligaría a rehacer su proceso; dejarla
+    /// en cero mentiría sobre un dato que nadie calculó. <c>Dias Trabajados</c> sí se llena, con la
+    /// misma regla que el tareo histórico de la versión final (<c>DiaTrabajado</c>).
     /// </remarks>
-    private static void EscribirHojaTareo(IXLWorksheet hoja, TareoFinalDto tareo)
+    private static void EscribirHojaTareo(
+        IXLWorksheet hoja,
+        TareoFinalDto tareo,
+        bool incluirDatosNoCongelados)
     {
         hoja.Cell("A1").Value = tareo.RazonSocial;
         hoja.Cell("A1").Style.Font.Bold = true;
@@ -300,7 +338,8 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
         hoja.Cell("A2").Value = "TAREO MENSUAL (OPERARIOS)";
         hoja.Cell("A2").Style.Font.Bold = true;
 
-        hoja.Cell("A3").Value = $"MES: {tareo.NombreMes}";
+        // A3 (rótulo con el mes y las fechas reales) se escribe al final, después del autoajuste de columnas:
+        // un texto largo en la columna «N°» la ensancharía por todo el libro.
         hoja.Cell("AF3").Value = "DEL";
         EscribirFecha(hoja.Cell("AG3"), tareo.FechaInicio);
         hoja.Cell("AI3").Value = "AL";
@@ -442,6 +481,12 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
 
             EscribirNumero(hoja.Cell(fila, 24), f.HorasTardanza, "#,##0.00;;\"-\"");
 
+            // AC «Dias Trabajados»: calculado, igual que en el libro final.
+            if (f.DiasTrabajados is { } diasTrabajados)
+            {
+                EscribirNumero(hoja.Cell(fila, 29), diasTrabajados, "#,##0.00;;\"-\"");
+            }
+
             decimal[] resumen =
             [
                 f.HorasOrdinarias, f.HorasExtra25, f.HorasExtra35, f.HorasNoLaborable
@@ -453,7 +498,11 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
             }
 
             // AH: movilidad calculada (días asistidos × valor diario vigente en el periodo).
-            EscribirNumero(hoja.Cell(fila, 34), f.MontoMovilidad, "#,##0.00;;\"-\"");
+            // Las versiones emitidas antes de congelar este importe mantienen la celda vacía.
+            if (f.MontoMovilidad is { } montoMovilidad)
+            {
+                EscribirNumero(hoja.Cell(fila, 34), montoMovilidad, "#,##0.00;;\"-\"");
+            }
 
             decimal[] nocturno =
             [
@@ -467,7 +516,8 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
             }
 
             // AM: asignación familiar (10 % de la RMV, fija si el trabajador tiene hijos).
-            EscribirNumero(hoja.Cell(fila, 39), f.MontoAsignacionFamiliar, "#,##0.00;;\"-\"");
+            EscribirNumeroDisponible(
+                hoja.Cell(fila, 39), f.MontoAsignacionFamiliar, incluirDatosNoCongelados, "#,##0.00;;\"-\"");
 
             // AN-AQ: reintegro de horas normales/25 %/35 %/100 %, cargado a mano.
             decimal[] reintegroDiurno =
@@ -478,11 +528,13 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
 
             for (var i = 0; i < reintegroDiurno.Length; i++)
             {
-                EscribirNumero(hoja.Cell(fila, 40 + i), reintegroDiurno[i], "#,##0.00;;\"-\"");
+                EscribirNumeroDisponible(
+                    hoja.Cell(fila, 40 + i), reintegroDiurno[i], incluirDatosNoCongelados, "#,##0.00;;\"-\"");
             }
 
             // AR: reintegro de movilidad.
-            EscribirNumero(hoja.Cell(fila, 44), f.ReintegroMontoMovilidad, "#,##0.00;;\"-\"");
+            EscribirNumeroDisponible(
+                hoja.Cell(fila, 44), f.ReintegroMontoMovilidad, incluirDatosNoCongelados, "#,##0.00;;\"-\"");
 
             // AS-AV: reintegro de horas nocturnas/25 %/35 %/100 %.
             decimal[] reintegroNocturno =
@@ -493,7 +545,8 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
 
             for (var i = 0; i < reintegroNocturno.Length; i++)
             {
-                EscribirNumero(hoja.Cell(fila, 45 + i), reintegroNocturno[i], "#,##0.00;;\"-\"");
+                EscribirNumeroDisponible(
+                    hoja.Cell(fila, 45 + i), reintegroNocturno[i], incluirDatosNoCongelados, "#,##0.00;;\"-\"");
             }
 
             // AW-BE: viático, días de DM/subsidios/licencia paternal, licencia con goce y los
@@ -509,7 +562,9 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
 
             for (var i = 0; i < conceptosReintegroValores.Length; i++)
             {
-                EscribirNumero(hoja.Cell(fila, 49 + i), conceptosReintegroValores[i], "#,##0.00;;\"-\"");
+                EscribirNumeroDisponible(
+                    hoja.Cell(fila, 49 + i), conceptosReintegroValores[i], incluirDatosNoCongelados,
+                    "#,##0.00;;\"-\"");
             }
 
             fila++;
@@ -517,13 +572,29 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
 
         if (tareo.Tareo.Count > 0)
         {
-            EscribirTotalesTareo(hoja, fila, tareo.Tareo);
+            EscribirTotalesTareo(
+                hoja, fila, tareo.Tareo, tareo.MontoMovilidadTotal, incluirDatosNoCongelados);
         }
 
         hoja.SheetView.FreezeRows(6);
         hoja.SheetView.FreezeColumns(3);
-        hoja.Columns(1, 57).AdjustToContents();
-        hoja.Column(3).Width = Math.Min(hoja.Column(3).Width, 38);
+        AplicarAnchosTareoEstandar(hoja);
+
+        // El nombre del mes sale de la fecha de inicio: con un corte 26→25 «OCTUBRE» no dice qué días cubre.
+        // Las fechas reales del periodo van en el mismo rótulo (y, aparte, en AF3:AJ3).
+        hoja.Cell("A3").Value = $"MES: {tareo.NombreMes} (PERIODO DEL {Fecha(tareo.FechaInicio)} AL {Fecha(tareo.FechaFin)})";
+    }
+
+    private static void AplicarAnchosTareoEstandar(IXLWorksheet hoja)
+    {
+        // ClosedXML suma este margen al serializar el ancho OOXML. Restarlo aquí hace que
+        // el valor guardado coincida con el libro estándar, verificado al reabrir el XLSX.
+        const double ajusteSerializacionClosedXml = 0.710625;
+
+        for (var i = 0; i < AnchosTareoEstandar.Length; i++)
+        {
+            hoja.Column(i + 1).Width = AnchosTareoEstandar[i] - ajusteSerializacionClosedXml;
+        }
     }
 
     /// <summary>Escribe un bloque de cuatro columnas: base, 25 %, 35 % y 100 %.</summary>
@@ -542,7 +613,11 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
     }
 
     private static void EscribirTotalesTareo(
-        IXLWorksheet hoja, int fila, IReadOnlyList<FilaTareoFinalDto> filas)
+        IXLWorksheet hoja,
+        int fila,
+        IReadOnlyList<FilaTareoFinalDto> filas,
+        decimal? montoMovilidadTotal,
+        bool incluirDatosNoCongelados)
     {
         hoja.Cell(fila, 1).Value = "TOTAL";
 
@@ -555,7 +630,9 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
             filas.Sum(f => f.DiasLicenciaSinGoce), filas.Sum(f => f.DiasLicenciaConGoce),
             filas.Sum(f => f.DiasLicenciaPaternidad), filas.Sum(f => f.DiasSubsidioMaternidad),
             filas.Sum(f => f.DiasSubsidioEnfermedad), filas.Sum(f => f.DiasPermiso),
-            filas.Sum(f => f.HorasTardanza)
+            // Las horas del total salen de la suma de MINUTOS, convertida una sola vez: sumar las horas ya
+            // redondeadas de cada fila diferiría en centésimas de lo que dice el libro final (F5-C2).
+            FilaTareoFinalDto.MinutosAHoras(filas.Sum(f => f.MinutosTardanza))
         ];
 
         for (var i = 0; i < totales.Length; i++)
@@ -568,10 +645,14 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
             EscribirNumero(hoja.Cell(fila, 12 + i), total, "#,##0.00;;\"-\"");
         }
 
+        EscribirNumero(hoja.Cell(fila, 29), filas.Sum(f => f.DiasTrabajados ?? 0), "#,##0.00;;\"-\"");
+
         decimal[] horas =
         [
-            filas.Sum(f => f.HorasOrdinarias), filas.Sum(f => f.HorasExtra25),
-            filas.Sum(f => f.HorasExtra35), filas.Sum(f => f.HorasNoLaborable)
+            FilaTareoFinalDto.MinutosAHoras(filas.Sum(f => f.MinutosOrdinarios)),
+            FilaTareoFinalDto.MinutosAHoras(filas.Sum(f => f.MinutosExtra25)),
+            FilaTareoFinalDto.MinutosAHoras(filas.Sum(f => f.MinutosExtra35)),
+            FilaTareoFinalDto.MinutosAHoras(filas.Sum(f => f.MinutosNoLaborable))
         ];
 
         for (var i = 0; i < horas.Length; i++)
@@ -579,12 +660,17 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
             EscribirNumero(hoja.Cell(fila, 30 + i), horas[i], "#,##0.00;;\"-\"");
         }
 
-        EscribirNumero(hoja.Cell(fila, 34), filas.Sum(f => f.MontoMovilidad), "#,##0.00;;\"-\"");
+        if (montoMovilidadTotal is { } totalMovilidad)
+        {
+            EscribirNumero(hoja.Cell(fila, 34), totalMovilidad, "#,##0.00;;\"-\"");
+        }
 
         decimal[] nocturnas =
         [
-            filas.Sum(f => f.HorasNocturnas), filas.Sum(f => f.HorasExtra25Nocturnas),
-            filas.Sum(f => f.HorasExtra35Nocturnas), filas.Sum(f => f.HorasNoLaborableNocturnas)
+            FilaTareoFinalDto.MinutosAHoras(filas.Sum(f => f.MinutosNocturnos)),
+            FilaTareoFinalDto.MinutosAHoras(filas.Sum(f => f.MinutosExtra25Nocturnos)),
+            FilaTareoFinalDto.MinutosAHoras(filas.Sum(f => f.MinutosExtra35Nocturnos)),
+            FilaTareoFinalDto.MinutosAHoras(filas.Sum(f => f.MinutosNoLaborableNocturnos))
         ];
 
         for (var i = 0; i < nocturnas.Length; i++)
@@ -592,7 +678,9 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
             EscribirNumero(hoja.Cell(fila, 35 + i), nocturnas[i], "#,##0.00;;\"-\"");
         }
 
-        EscribirNumero(hoja.Cell(fila, 39), filas.Sum(f => f.MontoAsignacionFamiliar), "#,##0.00;;\"-\"");
+        EscribirNumeroDisponible(
+            hoja.Cell(fila, 39), filas.Sum(f => f.MontoAsignacionFamiliar), incluirDatosNoCongelados,
+            "#,##0.00;;\"-\"");
 
         decimal[] reintegroDiurno =
         [
@@ -602,10 +690,13 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
 
         for (var i = 0; i < reintegroDiurno.Length; i++)
         {
-            EscribirNumero(hoja.Cell(fila, 40 + i), reintegroDiurno[i], "#,##0.00;;\"-\"");
+            EscribirNumeroDisponible(
+                hoja.Cell(fila, 40 + i), reintegroDiurno[i], incluirDatosNoCongelados, "#,##0.00;;\"-\"");
         }
 
-        EscribirNumero(hoja.Cell(fila, 44), filas.Sum(f => f.ReintegroMontoMovilidad), "#,##0.00;;\"-\"");
+        EscribirNumeroDisponible(
+            hoja.Cell(fila, 44), filas.Sum(f => f.ReintegroMontoMovilidad), incluirDatosNoCongelados,
+            "#,##0.00;;\"-\"");
 
         decimal[] reintegroNocturno =
         [
@@ -615,7 +706,8 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
 
         for (var i = 0; i < reintegroNocturno.Length; i++)
         {
-            EscribirNumero(hoja.Cell(fila, 45 + i), reintegroNocturno[i], "#,##0.00;;\"-\"");
+            EscribirNumeroDisponible(
+                hoja.Cell(fila, 45 + i), reintegroNocturno[i], incluirDatosNoCongelados, "#,##0.00;;\"-\"");
         }
 
         decimal[] conceptosReintegroTotales =
@@ -629,13 +721,18 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
 
         for (var i = 0; i < conceptosReintegroTotales.Length; i++)
         {
-            EscribirNumero(hoja.Cell(fila, 49 + i), conceptosReintegroTotales[i], "#,##0.00;;\"-\"");
+            EscribirNumeroDisponible(
+                hoja.Cell(fila, 49 + i), conceptosReintegroTotales[i], incluirDatosNoCongelados,
+                "#,##0.00;;\"-\"");
         }
 
         var rango = hoja.Range(fila, 1, fila, 57);
         rango.Style.Font.Bold = true;
         rango.Style.Border.TopBorder = XLBorderStyleValues.Double;
     }
+
+    /// <summary>Fecha de un rótulo de texto, siempre <c>dd/MM/yyyy</c> (la cultura del servidor no interviene).</summary>
+    private static string Fecha(DateOnly fecha) => fecha.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
 
     private static void EscribirHojaDescansoMedico(IXLWorksheet hoja, TareoFinalDto tareo)
     {
@@ -674,6 +771,13 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
         }
 
         hoja.Columns(1, columnas.Length).AdjustToContents();
+
+        // Las filas 1-3 están libres (los títulos de columna del modelo van en la 4): ahí se declara qué días cubre
+        // «DIAS EN EL MES». Los encabezados de la fila 4 no cambian, porque la hoja se pega en la plantilla de
+        // planilla. Va después del autoajuste para no ensanchar la columna «MES».
+        hoja.Cell("A2").Value =
+            $"PERIODO DEL {Fecha(tareo.FechaInicio)} AL {Fecha(tareo.FechaFin)}: «DIAS EN EL MES» cuenta solo los días dentro de este periodo.";
+        hoja.Cell("A2").Style.Font.Italic = true;
     }
 
     /// <summary>
@@ -688,16 +792,15 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
         hoja.Cell("A1").Value = "VACACIONES";
         hoja.Cell("A1").Style.Font.Bold = true;
 
-        // Los títulos de las dos columnas de reparto son el nombre del mes, así que cambian
-        // en cada emisión: el descanso que cruza el fin de mes se parte entre dos planillas.
-        var mesSiguiente = tareo.FechaInicio.AddMonths(1);
-        var cultura = CultureInfo.GetCultureInfo("es-PE");
-
+        // Las dos columnas de reparto dicen DENTRO y FUERA del periodo, con las fechas reales de este: el
+        // periodo es configurable (p. ej. 26/10–25/11), así que un título con el nombre del mes confundía mes
+        // calendario con días del periodo y rotulaba «mes siguiente» a los días anteriores a su inicio.
+        // Posiciones y datos no cambian: G = días dentro del periodo, H = el resto de la duración.
         string[] columnasVacaciones =
         [
             "N°", "DNI", "NOMBRE", "DIAS", "FEC_INICIO", "FEC_TERMINO",
-            cultura.TextInfo.ToTitleCase(cultura.DateTimeFormat.GetMonthName(tareo.FechaInicio.Month)),
-            cultura.TextInfo.ToTitleCase(cultura.DateTimeFormat.GetMonthName(mesSiguiente.Month)),
+            $"DIAS EN EL PERIODO ({tareo.FechaInicio.ToString("dd/MM", CultureInfo.InvariantCulture)}–{tareo.FechaFin.ToString("dd/MM", CultureInfo.InvariantCulture)})",
+            "DIAS FUERA DEL PERIODO",
             "RETORNO"
         ];
 
@@ -763,6 +866,12 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
         }
 
         hoja.Columns(1, columnasLicencias.Length).AdjustToContents();
+
+        // «DIAS EN EL MES» de las licencias también cuenta solo los días dentro del periodo. La nota va junto al
+        // título del bloque (columna C, sobre los nombres) y después del autoajuste.
+        hoja.Cell(filaLicencias, 3).Value =
+            $"Días dentro del periodo {tareo.FechaInicio.ToString("dd/MM", CultureInfo.InvariantCulture)}–{tareo.FechaFin.ToString("dd/MM", CultureInfo.InvariantCulture)}";
+        hoja.Cell(filaLicencias, 3).Style.Font.Italic = true;
     }
 
     // ------------------------------------------------------------------
@@ -818,6 +927,24 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
     {
         celda.Value = valor;
         celda.Style.NumberFormat.Format = formato;
+    }
+
+    /// <summary>
+    /// Conserva el mismo estilo numérico cuando el snapshot histórico no contiene el dato,
+    /// pero no convierte esa ausencia en un cero aparente.
+    /// </summary>
+    private static void EscribirNumeroDisponible(
+        IXLCell celda,
+        decimal valor,
+        bool disponible,
+        string formato)
+    {
+        celda.Style.NumberFormat.Format = formato;
+
+        if (disponible)
+        {
+            celda.Value = valor;
+        }
     }
 
     /// <summary>
@@ -929,12 +1056,12 @@ internal sealed class ExportadorReportesExcel : IExportadorReportesExcel
         hoja.Cell(fila, 16).Value = filas.Sum(r => r.HorasExtra35);
         hoja.Cell(fila, 17).Value = filas.Sum(r => r.HorasNocturnas);
         hoja.Cell(fila, 18).Value = filas.Sum(r => r.HorasTardanza);
-        hoja.Cell(fila, 19).Value = filas.Sum(r => r.MontoBonoNocturno);
-        hoja.Cell(fila, 19).Style.NumberFormat.Format = "#,##0.00";
-        hoja.Cell(fila, 20).Value = filas.Sum(r => r.MontoMovilidad);
-        hoja.Cell(fila, 20).Style.NumberFormat.Format = "#,##0.00";
+        // Las columnas monetarias 19 y 20 quedan vacías también en el total.
+        var totales = TotalesResumenTareo.De(filas);
+        hoja.Cell(fila, 21).Value = totales.HorasExtra100;
+        hoja.Cell(fila, 22).Value = totales.HorasTrabajadas;
 
-        var rango = hoja.Range(fila, 1, fila, 20);
+        var rango = hoja.Range(fila, 1, fila, 22);
         rango.Style.Font.Bold = true;
         rango.Style.Border.TopBorder = XLBorderStyleValues.Thin;
     }

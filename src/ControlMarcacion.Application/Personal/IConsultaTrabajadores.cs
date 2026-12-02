@@ -37,6 +37,8 @@ public interface IConsultaTrabajadores
     /// </summary>
     Task<IReadOnlyList<TrabajadorBusquedaRapidaDto>> BuscarRapidoAsync(
         string? texto,
+        long? plantaId = null,
+        DateOnly? fecha = null,
         CancellationToken cancelacion = default);
 
     /// <summary>

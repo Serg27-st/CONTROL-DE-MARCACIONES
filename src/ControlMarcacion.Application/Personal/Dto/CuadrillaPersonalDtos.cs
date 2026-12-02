@@ -11,7 +11,8 @@ public sealed record ContextoLaboralFechaDto(
     long EmpresaId,
     long? PlantaId,
     DateOnly FechaIngreso,
-    DateOnly? FechaCese);
+    DateOnly? FechaCese,
+    DateOnly? FinPlanta = null);
 
 /// <summary>Quien integra una cuadrilla en una fecha, y desde cuándo.</summary>
 public sealed record IntegranteCuadrillaDto(

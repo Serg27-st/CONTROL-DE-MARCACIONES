@@ -15,17 +15,20 @@
 </div>
 
 <div class="rejilla">
-    <div class="tarjeta"><strong>@Model.Confirmables</strong><br />Confirmables</div>
+    <div class="tarjeta"><strong data-conteo-confirmables>@Model.Confirmables</strong><br />Confirmables</div>
     <div class="tarjeta"><strong>@Model.IdentificacionesPendientes</strong><br />DNI operativos pendientes</div>
     <div class="tarjeta"><strong>@Model.YaVinculados</strong><br />Ya vinculados</div>
-    <div class="tarjeta"><strong>@Model.RevisionManual</strong><br />Revisión manual</div>
+    <div class="tarjeta"><strong data-conteo-revision>@Model.RevisionManual</strong><br />Revisión manual</div>
     <div class="tarjeta"><strong>@Model.Conflictos</strong><br />Conflictos</div>
 </div>
 
-<form method="post" asp-action="Revisar">
+<form method="post" asp-action="Revisar" id="form-vinculaciones-biometricas"
+      data-buscar-url="@Url.Action("BuscarTrabajadores")"
+      data-asignar-url="@Url.Action("AsignarManual")"
+      data-planta-id="@Model.PlantaId">
     @Html.AntiForgeryToken()
     <input type="hidden" name="ConciliacionId" value="@Model.ConciliacionId" />
-    <input type="hidden" name="Version" value="@Model.Version" />
+    <input type="hidden" name="Version" value="@Model.Version" data-version-propuesta />
     <div class="tabla-contenedor">
         <table class="tabla">
             <thead>
@@ -34,11 +37,30 @@
             <tbody>
             @foreach (var fila in Model.Filas)
             {
-                <tr>
-                    <td>
+                <tr data-fila-decision="@fila.DecisionId" data-indice="@fila.IndiceRegistro"
+                    data-fecha="@fila.FechaInicio.ToString("yyyy-MM-dd")">
+                    <td data-celda-seleccion>
                         @if (fila.EsConfirmable)
                         {
                             <input type="checkbox" name="Decisiones" value="@fila.DecisionId" aria-label="Seleccionar registro @fila.IndiceRegistro" />
+                        }
+                        else if (fila.Resultado == "RevisionManual")
+                        {
+                            <button class="boton boton-secundario vinculacion-manual-editar" type="button"
+                                    data-editar-manual aria-expanded="false">Editar</button>
+                            <div class="vinculacion-manual busqueda-rapida" data-editor-manual hidden>
+                                <label for="buscar-trabajador-@fila.DecisionId">Trabajador existente</label>
+                                <input id="buscar-trabajador-@fila.DecisionId" type="search"
+                                       data-buscar-trabajador autocomplete="off" placeholder="DNI, nombre o PIN" />
+                                <div class="busqueda-rapida-resultados" data-resultados-trabajadores
+                                     role="listbox" hidden></div>
+                                <div class="vinculacion-manual-seleccion" data-trabajador-seleccionado></div>
+                                <div class="vinculacion-manual-acciones">
+                                    <button class="boton boton-primario" type="button" data-aplicar-manual disabled>Asignar</button>
+                                    <button class="boton boton-secundario" type="button" data-cancelar-manual>Cancelar</button>
+                                </div>
+                                <div class="texto-error" data-mensaje-manual role="status" aria-live="polite"></div>
+                            </div>
                         }
                         else
                         {
@@ -46,21 +68,23 @@
                         }
                     </td>
                     <td>@fila.IndiceRegistro</td>
-                    <td>
-                        @(fila.Operacion == "AmpliacionHistorica"
-                            ? "Ampliación histórica"
-                            : fila.Direccion == "PinHaciaDniPendiente"
-                                ? "PIN → DNI pendiente"
-                                : "DNI → PIN")
+                    <td data-decision>
+                        @(fila.BaseConfirmacion == "SeleccionManual"
+                            ? "Selección manual"
+                            : fila.Operacion == "AmpliacionHistorica"
+                                ? "Ampliación histórica"
+                                : fila.Direccion == "PinHaciaDniPendiente"
+                                    ? "PIN → DNI pendiente"
+                                    : "DNI → PIN")
                     </td>
-                    <td>@fila.Trabajador</td>
-                    <td><code>@fila.Documento</code></td>
+                    <td data-trabajador>@fila.Trabajador</td>
+                    <td><code data-documento>@fila.Documento</code></td>
                     <td><code>@fila.Pin</code></td>
                     <td>@fila.MarcacionesProvisionalesCoincidentes</td>
                     <td>@fila.FechaInicio.ToString("dd/MM/yyyy")@(fila.FechaFin is { } fin ? $"–{fin:dd/MM/yyyy}" : "")</td>
                     <td>@fila.NaturalezaVigencia</td>
-                    <td><span class="etiqueta @(fila.EsConfirmable ? "etiqueta-puntual" : "etiqueta-incompleto")">@fila.Resultado</span></td>
-                    <td>
+                    <td><span data-estado class="etiqueta @(fila.EsConfirmable ? "etiqueta-puntual" : "etiqueta-incompleto")">@fila.Resultado</span></td>
+                    <td data-diagnostico>
                         @if (!string.IsNullOrWhiteSpace(fila.Motivo)) { <div>@fila.Motivo</div> }
                         @if (fila.Diagnosticos.Count > 0) { <small>@string.Join(" · ", fila.Diagnosticos)</small> }
                     </td>
@@ -70,6 +94,17 @@
         </table>
     </div>
     <div class="acciones-formulario">
-        <button class="boton boton-primario" type="submit" disabled="@(Model.Confirmables == 0)">Revisar selección</button>
+        @if (Model.Confirmables == 0)
+        {
+            <button class="boton boton-primario" type="submit" data-revisar-seleccion disabled>Revisar selección</button>
+        }
+        else
+        {
+            <button class="boton boton-primario" type="submit" data-revisar-seleccion>Revisar selección</button>
+        }
     </div>
 </form>
+
+@section Scripts {
+<script src="~/js/vinculaciones-biometricas.js" asp-append-version="true"></script>
+}

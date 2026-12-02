@@ -24,17 +24,23 @@ internal sealed class ServicioTurnos(MarcacionDbContext contexto) : IServicioTur
             .FirstOrDefaultAsync(cancelacion)
             .ConfigureAwait(false);
 
-    public async Task<long> GuardarAsync(
+    public Task<long> GuardarAsync(
         GuardarTurnoRequest solicitud,
         string usuario,
-        CancellationToken cancelacion = default)
+        CancellationToken cancelacion = default) =>
+        contexto.EjecutarEscrituraSqliteAsync(
+            () => GuardarEnTransaccionAsync(solicitud, usuario, cancelacion),
+            "guardaba el turno", cancelacion);
+
+    private async Task<long> GuardarEnTransaccionAsync(
+        GuardarTurnoRequest solicitud,
+        string usuario,
+        CancellationToken cancelacion)
     {
         ArgumentNullException.ThrowIfNull(solicitud);
 
         var codigo = solicitud.Codigo.Trim().ToUpperInvariant();
         var nombre = solicitud.Nombre.Trim();
-
-        Validar(solicitud);
 
         var repetido = await contexto.Turnos
             .AnyAsync(t => t.Codigo == codigo && t.Id != solicitud.Id, cancelacion)
@@ -55,6 +61,25 @@ internal sealed class ServicioTurnos(MarcacionDbContext contexto) : IServicioTur
                 .ConfigureAwait(false)
                 ?? throw new RecursoNoEncontradoException("el turno", id);
 
+            if (!solicitud.ActualizarConfiguracionRefrigerio
+                && solicitud.HoraInicioRefrigerio is null && solicitud.HoraFinRefrigerio is null
+                && solicitud.UmbralSalidaRefrigerio is null)
+            {
+                var desde = solicitud.RigeDesde ?? DateOnly.FromDateTime(DateTime.Now);
+                var vigente = await contexto.VersionesTurno.AsNoTracking()
+                    .Where(v => v.TurnoId == id && v.Activo && v.FechaInicio <= desde
+                        && (v.FechaFin == null || v.FechaFin >= desde))
+                    .OrderByDescending(v => v.FechaInicio)
+                    .FirstOrDefaultAsync(cancelacion)
+                    .ConfigureAwait(false);
+                solicitud = solicitud with
+                {
+                    HoraInicioRefrigerio = vigente is null ? turno.HoraInicioRefrigerio : vigente.HoraInicioRefrigerio,
+                    HoraFinRefrigerio = vigente is null ? turno.HoraFinRefrigerio : vigente.HoraFinRefrigerio,
+                    UmbralSalidaRefrigerio = vigente is null ? turno.UmbralSalidaRefrigerio : vigente.UmbralSalidaRefrigerio
+                };
+            }
+
             turno.ModificadoPor = usuario;
         }
         else
@@ -63,11 +88,15 @@ internal sealed class ServicioTurnos(MarcacionDbContext contexto) : IServicioTur
             await contexto.Turnos.AddAsync(turno, cancelacion).ConfigureAwait(false);
         }
 
+        Validar(solicitud);
         turno.Codigo = codigo;
         turno.Nombre = nombre;
         turno.HoraInicio = solicitud.HoraInicio;
         turno.HoraFin = solicitud.HoraFin;
         turno.MinutosRefrigerio = solicitud.MinutosRefrigerio;
+        turno.HoraInicioRefrigerio = solicitud.HoraInicioRefrigerio;
+        turno.HoraFinRefrigerio = solicitud.HoraFinRefrigerio;
+        turno.UmbralSalidaRefrigerio = solicitud.UmbralSalidaRefrigerio;
         turno.MinutosTolerancia = solicitud.MinutosTolerancia;
         turno.MinutosAnticipacionEntrada = solicitud.MinutosAnticipacionEntrada;
         turno.MinutosAnticipacionSalida = solicitud.MinutosAnticipacionSalida;
@@ -87,19 +116,32 @@ internal sealed class ServicioTurnos(MarcacionDbContext contexto) : IServicioTur
     }
 
     /// <summary>
-    /// Deja el historial de horarios del turno consistente con lo que se acaba de guardar.
+    /// Deja el historial de horarios del turno consistente con lo que se acaba de guardar,
+    /// soportando correcciones retroactivas sobre vigencias históricas.
     /// </summary>
     /// <remarks>
     /// <para>
     /// Es lo que impide que editar un turno reescriba el pasado. Antes, cambiar el horario de
     /// DIU en octubre y recalcular julio —por una justificación tardía, por un archivo que
-    /// faltaba— recalculaba julio con el horario de octubre, y las tardanzas y el sobretiempo
-    /// de un mes ya pagado cambiaban solos.
+    /// faltaba— recalculaba julio con el horario de octubre.
     /// </para>
     /// <para>
-    /// Misma mecánica que las demás vigencias del sistema: la versión que cubría el día
-    /// previo se cierra y se abre otra. Solo cuenta lo que el cálculo mira: renombrar el
-    /// turno, moverlo de planta o darlo de baja no parte su historia.
+    /// El algoritmo busca la versión que <b>cubre</b> <c>rigeDesde</c> (no la que tiene
+    /// <c>FechaFin == null</c>), de modo que una corrección retroactiva parta la vigencia
+    /// histórica sin alterar los tramos anteriores ni las versiones posteriores:
+    /// </para>
+    /// <list type="bullet">
+    ///   <item><c>rigeDesde == cubre.FechaInicio</c>: se corrige en sitio, sin partir nada.</item>
+    ///   <item><c>rigeDesde &gt; cubre.FechaInicio</c>: se parte la vigencia — la cubre se cierra
+    ///     el día previo y se inserta una nueva con el horario nuevo, conservando la
+    ///     <c>FechaFin</c> original para no alterar lo que venía después.</item>
+    /// </list>
+    /// <para>
+    /// Si la vigencia afectada abarca días de un periodo cerrado, se rechaza; si <c>rigeDesde</c>
+    /// cae en el futuro o en el pasado y no reemplaza a la vigencia aplicable <b>hoy</b>, el
+    /// contenido del <see cref="Turno"/> se restaura al horario de la versión vigente a la
+    /// fecha de hoy, para que «lo que se edita en el catálogo» siga mostrando los valores en
+    /// vigor y no una configuración histórica o futura.
     /// </para>
     /// </remarks>
     private async Task AjustarVigenciaDelHorarioAsync(
@@ -117,40 +159,110 @@ internal sealed class ServicioTurnos(MarcacionDbContext contexto) : IServicioTur
             return;
         }
 
-        var vigente = await contexto.VersionesTurno
-            .Where(v => v.TurnoId == turno.Id && v.Activo && v.FechaFin == null)
-            .OrderByDescending(v => v.FechaInicio)
-            .FirstOrDefaultAsync(cancelacion)
+        var versiones = await contexto.VersionesTurno
+            .Where(v => v.TurnoId == turno.Id && v.Activo)
+            .OrderBy(v => v.FechaInicio)
+            .ToListAsync(cancelacion)
             .ConfigureAwait(false);
 
-        if (vigente is null)
+        if (versiones.Count == 0)
         {
+            // No había historial: se abre desde el origen con el horario que se acaba de
+            // guardar, igual que para un turno nuevo.
             turno.Versiones.Add(VersionTurno.De(turno, VersionTurno.VigenciaOriginal, usuario));
             return;
         }
 
-        if (vigente.MismoHorarioQue(turno))
+        var hoy = DateOnly.FromDateTime(DateTime.Now);
+        var desde = rigeDesde ?? hoy;
+
+        var cubre = versiones.FirstOrDefault(v =>
+            v.FechaInicio <= desde && (v.FechaFin is null || v.FechaFin.Value >= desde));
+
+        // Nada que cambiar en la versión que ya rige en 'desde'.
+        if (cubre is not null && cubre.MismoHorarioQue(turno))
         {
+            await SincronizarTurnoConVigenteHoyAsync(turno, versiones, hoy, cancelacion).ConfigureAwait(false);
             return;
         }
-
-        var desde = rigeDesde ?? DateOnly.FromDateTime(DateTime.Now);
 
         await GarantizarPeriodosAbiertosAsync(desde, cancelacion).ConfigureAwait(false);
 
-        // El horario estaba mal desde el principio de esta versión: se corrige en sitio en
-        // vez de abrir otra con vigencia de cero días.
-        if (desde <= vigente.FechaInicio)
+        if (cubre is null)
         {
-            vigente.TomarHorarioDe(turno);
-            vigente.ModificadoPor = usuario;
+            // Hueco (no debería ocurrir con contigüidad, pero si pasara, se abre desde allí
+            // hasta donde empiece la siguiente — o sin cierre, si no hay siguiente).
+            var siguiente = versiones.FirstOrDefault(v => v.FechaInicio > desde);
+            var nueva = VersionTurno.De(turno, desde, usuario);
+            nueva.FechaFin = siguiente is null ? null : siguiente.FechaInicio.AddDays(-1);
+            turno.Versiones.Add(nueva);
+        }
+        else if (desde == cubre.FechaInicio)
+        {
+            // La corrección arranca exactamente donde arranca la vigencia: se reescribe
+            // en sitio para no dejar una vigencia de cero días huérfana.
+            cubre.TomarHorarioDe(turno);
+            cubre.ModificadoPor = usuario;
+        }
+        else
+        {
+            // División de vigencia: el prefijo conserva el horario anterior, el sufijo pasa
+            // a usar el nuevo. La FechaFin del sufijo preserva la de la vigencia original,
+            // así que todo lo posterior (incluida la siguiente versión) queda intacto.
+            var fechaFinOriginal = cubre.FechaFin;
+            cubre.FechaFin = desde.AddDays(-1);
+            cubre.ModificadoPor = usuario;
+
+            var nueva = VersionTurno.De(turno, desde, usuario);
+            nueva.FechaFin = fechaFinOriginal;
+            turno.Versiones.Add(nueva);
+        }
+
+        await SincronizarTurnoConVigenteHoyAsync(turno, versiones, hoy, cancelacion).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Deja el <see cref="Turno"/> (los valores "de hoy" que /Turnos muestra) consistente con
+    /// la versión que cubre la fecha de hoy. Una edición retroactiva —o futura— no debe
+    /// sobrescribir la configuración vigente hoy con una histórica.
+    /// </summary>
+    private static async Task SincronizarTurnoConVigenteHoyAsync(
+        Turno turno,
+        IReadOnlyList<VersionTurno> versionesPrevias,
+        DateOnly hoy,
+        CancellationToken cancelacion)
+    {
+        // Las recién añadidas aún no están en 'versionesPrevias' (están en turno.Versiones).
+        // Se recalcula la vigente de hoy mirando ambas colecciones juntas.
+        var todas = turno.Versiones
+            .Concat(versionesPrevias.Where(v => !turno.Versiones.Contains(v)))
+            .Where(v => v.Activo)
+            .ToList();
+
+        var vigenteHoy = todas.FirstOrDefault(v =>
+            v.FechaInicio <= hoy && (v.FechaFin is null || v.FechaFin.Value >= hoy));
+
+        if (vigenteHoy is null || vigenteHoy.MismoHorarioQue(turno))
+        {
             return;
         }
 
-        vigente.FechaFin = desde.AddDays(-1);
-        vigente.ModificadoPor = usuario;
+        // La versión que rige hoy difiere de lo que acaba de quedar en Turno: se copia su
+        // horario al Turno para preservar el invariante «Turno == versión abierta de hoy».
+        turno.HoraInicio = vigenteHoy.HoraInicio;
+        turno.HoraFin = vigenteHoy.HoraFin;
+        turno.MinutosRefrigerio = vigenteHoy.MinutosRefrigerio;
+        turno.HoraInicioRefrigerio = vigenteHoy.HoraInicioRefrigerio;
+        turno.HoraFinRefrigerio = vigenteHoy.HoraFinRefrigerio;
+        turno.UmbralSalidaRefrigerio = vigenteHoy.UmbralSalidaRefrigerio;
+        turno.MinutosTolerancia = vigenteHoy.MinutosTolerancia;
+        turno.MinutosAnticipacionEntrada = vigenteHoy.MinutosAnticipacionEntrada;
+        turno.MinutosAnticipacionSalida = vigenteHoy.MinutosAnticipacionSalida;
+        turno.MinutosGraciaSalida = vigenteHoy.MinutosGraciaSalida;
+        turno.MinutosJornadaOrdinaria = vigenteHoy.MinutosJornadaOrdinaria;
+        turno.DiasAplicables = vigenteHoy.DiasAplicables;
 
-        turno.Versiones.Add(VersionTurno.De(turno, desde, usuario));
+        await Task.CompletedTask.ConfigureAwait(false);
     }
 
     /// <summary>
@@ -268,7 +380,10 @@ internal sealed class ServicioTurnos(MarcacionDbContext contexto) : IServicioTur
                 t.PlantasHabilitadas.Select(tp => tp.Planta!.Nombre).ToList(),
                 t.PlantasHabilitadas.Select(tp => tp.PlantaId).ToList(),
                 t.Activo,
-                contexto.AsignacionesTurno.Count(a => a.TurnoId == t.Id && a.FechaFin == null)));
+                contexto.AsignacionesTurno.Count(a => a.TurnoId == t.Id && a.FechaFin == null),
+                t.HoraInicioRefrigerio,
+                t.HoraFinRefrigerio,
+                t.UmbralSalidaRefrigerio));
 
     private static void Validar(GuardarTurnoRequest solicitud)
     {
@@ -278,11 +393,21 @@ internal sealed class ServicioTurnos(MarcacionDbContext contexto) : IServicioTur
                 "La hora de inicio y la de fin no pueden ser iguales: el turno duraría cero minutos.");
         }
 
-        var cruzaMedianoche = solicitud.HoraFin <= solicitud.HoraInicio;
-
-        var duracionBruta = cruzaMedianoche
-            ? (int)(TimeSpan.FromDays(1) - solicitud.HoraInicio.ToTimeSpan() + solicitud.HoraFin.ToTimeSpan()).TotalMinutes
-            : (int)(solicitud.HoraFin.ToTimeSpan() - solicitud.HoraInicio.ToTimeSpan()).TotalMinutes;
+        var horario = new Turno
+        {
+            HoraInicio = solicitud.HoraInicio,
+            HoraFin = solicitud.HoraFin,
+            DiasAplicables = solicitud.DiasAplicables,
+            MinutosRefrigerio = solicitud.MinutosRefrigerio,
+            HoraInicioRefrigerio = solicitud.HoraInicioRefrigerio,
+            HoraFinRefrigerio = solicitud.HoraFinRefrigerio,
+            UmbralSalidaRefrigerio = solicitud.UmbralSalidaRefrigerio
+        };
+        var duracionBruta = horario.DuracionBrutaMinutos;
+        if ((horario.ValidarVentanaRefrigerio() ?? horario.ValidarUmbralSalidaRefrigerio()) is { } errorRefrigerio)
+        {
+            throw new ReglaNegocioException(errorRefrigerio);
+        }
 
         if (solicitud.MinutosRefrigerio >= duracionBruta)
         {
@@ -291,11 +416,15 @@ internal sealed class ServicioTurnos(MarcacionDbContext contexto) : IServicioTur
                 $"que la duración del turno ({duracionBruta} min).");
         }
 
-        if (solicitud.MinutosJornadaOrdinaria > duracionBruta - solicitud.MinutosRefrigerio)
+        // En un SAB con umbral, el refrigerio puede ser cero al completar el horario.
+        var maximoJornada = solicitud.DiasAplicables == DiasSemana.Sabado && horario.AplicaUmbralRefrigerioSabado()
+            ? duracionBruta
+            : horario.DuracionEfectivaMinutos;
+        if (solicitud.MinutosJornadaOrdinaria > maximoJornada)
         {
             throw new ReglaNegocioException(
                 $"La jornada ordinaria ({solicitud.MinutosJornadaOrdinaria} min) no puede superar " +
-                $"la duración efectiva del turno ({duracionBruta - solicitud.MinutosRefrigerio} min).");
+                $"la duración efectiva del turno ({maximoJornada} min).");
         }
 
         // Si la ventana de entrada se estira más allá del punto medio, empieza a solaparse

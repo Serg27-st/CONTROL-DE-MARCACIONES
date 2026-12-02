@@ -18,6 +18,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>@ViewData["Title"] · Control de Marcación</title>
+    <link rel="icon" type="image/x-icon" href="~/favicon.ico" />
+    <link rel="icon" type="image/png" sizes="32x32" href="~/marca/gca-favicon-32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="~/marca/gca-favicon-180.png" />
     <link rel="stylesheet" href="~/css/sitio.css" asp-append-version="true" />
     <link rel="stylesheet" href="~/css/panel-flotante.css" asp-append-version="true" />
     <link rel="stylesheet" href="~/css/searchable-select.css" asp-append-version="true" />
@@ -33,7 +36,9 @@
                 <span class="solo-lectores">Abrir navegación</span>
             </button>
             <a class="marca-aplicacion" asp-controller="Inicio" asp-action="Index">
-                <span class="marca-sigla" aria-hidden="true">GCA</span>
+                @* Isotipo GCA (piezas de rompecabezas) sobre fondo transparente. *@
+                <img src="~/marca/gca-isotipo-64.png" alt="" class="marca-isotipo"
+                     width="38" height="38" aria-hidden="true" />
                 <span>
                     <strong>Control de Marcación</strong>
                     <small>Preparación de tareo</small>

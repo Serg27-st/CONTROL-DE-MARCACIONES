@@ -1,4 +1,6 @@
 using ControlMarcacion.Application.Comun;
+using System.Security.Cryptography;
+using System.Text;
 using ControlMarcacion.Application.Marcaciones;
 using ControlMarcacion.Domain.Catalogos;
 using ControlMarcacion.Domain.Comun;
@@ -197,9 +199,9 @@ public sealed class ServicioConfirmacionVinculacionBiometricaTests : IDisposable
     }
 
     [Fact]
-    public async Task Vigencia_historica_user_u_queda_en_revision_no_acreditada()
+    public async Task Primera_vinculacion_historica_user_u_declarada_es_confirmable()
     {
-        await TrabajadorAsync("12345678", new DateOnly(2025, 1, 1));
+        var trabajador = await TrabajadorAsync("12345678", new DateOnly(2025, 1, 1));
 
         var propuesta = await PrepararAsync(
             "15",
@@ -207,9 +209,70 @@ public sealed class ServicioConfirmacionVinculacionBiometricaTests : IDisposable
             inicio: new DateOnly(2025, 6, 1),
             evidenciaDocumental: false);
 
-        propuesta.Decisiones.Single().Resultado.ShouldBe("RevisionManual");
-        propuesta.Decisiones.Single().NaturalezaVigencia.ShouldBe(NaturalezaVigenciaBiometrica.Declarada);
-        (await contexto.AsignacionesMarcador.CountAsync()).ShouldBe(0);
+        var decision = propuesta.Decisiones.Single();
+        decision.Resultado.ShouldBe("Pendiente");
+        decision.NaturalezaVigencia.ShouldBe(NaturalezaVigenciaBiometrica.Declarada);
+
+        var resultado = await ConfirmarAsync(propuesta);
+
+        resultado.Resultados.Single().Resultado.ShouldBe("Creada");
+        var asignacion = await contexto.AsignacionesMarcador.AsNoTracking().SingleAsync();
+        asignacion.TrabajadorId.ShouldBe(trabajador.Id);
+        asignacion.FechaInicio.ShouldBe(new DateOnly(2025, 6, 1));
+        var persistida = await contexto.DecisionesVinculacionBiometrica.AsNoTracking().SingleAsync();
+        persistida.ConfirmadaPor.ShouldBe("coordinador.prueba");
+        persistida.ConfirmadaEn.ShouldNotBeNull();
+    }
+
+    [Fact]
+    public async Task Primera_vinculacion_actual_user_u_declarada_es_confirmable()
+    {
+        var hoy = DateOnly.FromDateTime(DateTime.Today);
+        await TrabajadorAsync("12345678", hoy);
+
+        var propuesta = await PrepararAsync(
+            "15", "12345678", hoy, evidenciaDocumental: false);
+
+        propuesta.Decisiones.Single().Resultado.ShouldBe("Pendiente");
+        (await ConfirmarAsync(propuesta)).Resultados.Single().Resultado.ShouldBe("Creada");
+    }
+
+    [Fact]
+    public async Task Lote_mixto_historico_permite_confirmacion_parcial()
+    {
+        var fecha = new DateOnly(2025, 6, 1);
+        await TrabajadorAsync("12345678", new DateOnly(2025, 1, 1));
+        var solicitudBase = Request("15", "12345678", fecha, evidenciaDocumental: false);
+        var solicitud = solicitudBase with
+        {
+            Lectura = solicitudBase.Lectura with
+            {
+                Usuarios =
+                [
+                    new UsuarioZktecoLeido(
+                        1, 1, "15", "12345678", false, false,
+                        EstadoRegistroUsuarioZkteco.LeidoConAdvertencias,
+                        EstadoCandidatoIdentidadZkteco.NoVerificado, []),
+                    new UsuarioZktecoLeido(
+                        2, 2, "16", "87654321", false, false,
+                        EstadoRegistroUsuarioZkteco.LeidoConAdvertencias,
+                        EstadoCandidatoIdentidadZkteco.NoVerificado, [])
+                ]
+            }
+        };
+
+        var propuesta = await Servicio().PrepararAsync(solicitud);
+        propuesta.Decisiones.Count(d => d.Resultado == "Pendiente").ShouldBe(1);
+        propuesta.Decisiones.Count(d => d.Resultado == "RevisionManual").ShouldBe(1);
+        var confirmable = propuesta.Decisiones.Single(d => d.Resultado == "Pendiente");
+
+        var resultado = await Servicio().ConfirmarLoteAsync(new(
+            propuesta.ConciliacionId, propuesta.Version, [confirmable.DecisionId]));
+
+        resultado.Resultados.Single().Resultado.ShouldBe("Creada");
+        (await contexto.AsignacionesMarcador.CountAsync()).ShouldBe(1);
+        (await contexto.DecisionesVinculacionBiometrica.CountAsync(
+            d => d.Resultado == ResultadoDecisionVinculacion.RevisionManual)).ShouldBe(1);
     }
 
     [Fact]
@@ -577,6 +640,205 @@ public sealed class ServicioConfirmacionVinculacionBiometricaTests : IDisposable
         pendiente.AsignacionMarcadorId.ShouldNotBeNull();
     }
 
+    [Fact]
+    public async Task Seleccion_manual_valida_es_confirmable_y_auditable()
+    {
+        var trabajador = await TrabajadorAsync("87654321");
+        var propuesta = await PrepararAsync("15", null, evidenciaDocumental: false);
+
+        var actualizada = await AsignarManualAsync(propuesta, trabajador.Id);
+
+        var decision = actualizada.Decisiones.Single();
+        decision.Resultado.ShouldBe("Pendiente");
+        decision.BaseConfirmacionIdentidad.ShouldBe(BaseConfirmacionIdentidadBiometrica.SeleccionManual);
+        decision.DocumentoCandidato.ShouldBeNull();
+        (await ConfirmarAsync(actualizada)).Resultados.Single().Resultado.ShouldBe("Creada");
+        var persistida = await contexto.DecisionesVinculacionBiometrica.AsNoTracking().SingleAsync();
+        persistida.ModificadoPor.ShouldBe("coordinador.prueba");
+        persistida.EvidenciaVerificadaEn.ShouldNotBe(default);
+        persistida.ConfirmadaPor.ShouldBe("coordinador.prueba");
+    }
+
+    [Fact]
+    public async Task Seleccion_manual_conserva_huella_tras_releer_SQLite_y_confirma()
+    {
+        var trabajador = await TrabajadorAsync("87654321");
+        var propuesta = await AsignarManualAsync(
+            await PrepararAsync("15", null, evidenciaDocumental: false), trabajador.Id);
+
+        await using var otraPeticion = new MarcacionDbContext(
+            new DbContextOptionsBuilder<MarcacionDbContext>().UseSqlite(conexion).Options);
+        var persistida = await otraPeticion.DecisionesVinculacionBiometrica.AsNoTracking().SingleAsync();
+        persistida.EvidenciaVerificadaEn.Kind.ShouldBe(DateTimeKind.Unspecified);
+        var resultado = await ServicioPara(otraPeticion, evidencias).ConfirmarLoteAsync(new(
+            propuesta.ConciliacionId, propuesta.Version, [propuesta.Decisiones.Single().DecisionId]));
+
+        resultado.Resultados.Single().Resultado.ShouldBe("Creada");
+        (await otraPeticion.AsignacionesMarcador.SingleAsync()).TrabajadorId.ShouldBe(trabajador.Id);
+    }
+
+    [Fact]
+    public async Task Seleccion_manual_rechaza_evidencia_temporal_alterada_tras_releer_SQLite()
+    {
+        var trabajador = await TrabajadorAsync("87654321");
+        var propuesta = await AsignarManualAsync(
+            await PrepararAsync("15", null, evidenciaDocumental: false), trabajador.Id);
+
+        await using var otraPeticion = new MarcacionDbContext(
+            new DbContextOptionsBuilder<MarcacionDbContext>().UseSqlite(conexion).Options);
+        var decision = await otraPeticion.DecisionesVinculacionBiometrica.SingleAsync();
+        decision.EvidenciaVerificadaEn = decision.EvidenciaVerificadaEn.AddTicks(-1);
+        await otraPeticion.SaveChangesAsync();
+        var resultado = await ServicioPara(otraPeticion, evidencias).ConfirmarLoteAsync(new(
+            propuesta.ConciliacionId, propuesta.Version, [propuesta.Decisiones.Single().DecisionId]));
+
+        resultado.Resultados.Single().Resultado.ShouldBe("EvidenciaInsuficiente");
+        (await otraPeticion.AsignacionesMarcador.CountAsync()).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Seleccion_manual_acepta_huella_local_preexistente_tras_releer_SQLite()
+    {
+        var trabajador = await TrabajadorAsync("87654321");
+        var propuesta = await AsignarManualAsync(
+            await PrepararAsync("15", null, evidenciaDocumental: false), trabajador.Id);
+        var decision = await contexto.DecisionesVinculacionBiometrica.Include(d => d.Conciliacion).SingleAsync();
+        var lote = decision.Conciliacion!;
+        var fechaAnterior = DateTime.SpecifyKind(decision.EvidenciaVerificadaEn, DateTimeKind.Local);
+        var texto = $"MANUAL|{lote.HuellaRespaldo}|{lote.EquipoId}|{decision.IndiceRegistro}|{decision.UidRegistro}|" +
+            $"{decision.Pin}|{decision.TrabajadorId}|{trabajador.TipoDocumentoId}|{trabajador.NumeroDocumento}|" +
+            $"{decision.FechaInicio:yyyyMMdd}|{decision.FechaFin:yyyyMMdd}|" +
+            $"{fechaAnterior:O}|{decision.ModificadoPor}|{lote.VersionPoliticaIdentidad}";
+        decision.HuellaEvidencia = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(texto)));
+        var estado = $"{decision.TrabajadorId}|{decision.EquipoId}|{decision.Pin}|{decision.FechaInicio}|" +
+            $"{decision.FechaFin}|{decision.HuellaEvidencia}|";
+        decision.HuellaEstado = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(estado)));
+        lote.HuellaEstado = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(decision.HuellaEstado)));
+        await contexto.SaveChangesAsync();
+
+        await using var otraPeticion = new MarcacionDbContext(
+            new DbContextOptionsBuilder<MarcacionDbContext>().UseSqlite(conexion).Options);
+        var resultado = await ServicioPara(otraPeticion, evidencias).ConfirmarLoteAsync(new(
+            propuesta.ConciliacionId, propuesta.Version, [propuesta.Decisiones.Single().DecisionId]));
+
+        resultado.Resultados.Single().Resultado.ShouldBe("Creada");
+    }
+
+    [Fact]
+    public async Task Seleccion_manual_rechaza_trabajador_de_otra_planta()
+    {
+        var trabajador = await CrearTrabajadorEnAsync(contexto, "87654321", plantaId: 2);
+        var propuesta = await PrepararAsync("15", null, evidenciaDocumental: false);
+
+        await Should.ThrowAsync<ReglaNegocioException>(() => AsignarManualAsync(propuesta, trabajador.Id));
+    }
+
+    [Fact]
+    public async Task Seleccion_manual_admite_vigencia_historica_declarada()
+    {
+        var fecha = new DateOnly(2025, 6, 1);
+        var trabajador = await TrabajadorAsync("87654321", new DateOnly(2025, 1, 1));
+        var propuesta = await PrepararAsync("15", null, fecha, evidenciaDocumental: false);
+
+        var actualizada = await AsignarManualAsync(propuesta, trabajador.Id);
+
+        (await ConfirmarAsync(actualizada)).Resultados.Single().Resultado.ShouldBe("Creada");
+        (await contexto.AsignacionesMarcador.SingleAsync()).FechaInicio.ShouldBe(fecha);
+    }
+
+    [Fact]
+    public async Task Seleccion_manual_no_elude_pin_duplicado_ni_solapamientos()
+    {
+        var trabajador = await TrabajadorAsync("87654321");
+        var baseSolicitud = Request("15", null, evidenciaDocumental: false);
+        var duplicada = baseSolicitud with
+        {
+            Lectura = baseSolicitud.Lectura with
+            {
+                Usuarios =
+                [
+                    new(1, 1, "15", null, false, false,
+                        EstadoRegistroUsuarioZkteco.LeidoConAdvertencias,
+                        EstadoCandidatoIdentidadZkteco.Ausente, []),
+                    new(2, 2, "15", null, false, false,
+                        EstadoRegistroUsuarioZkteco.LeidoConAdvertencias,
+                        EstadoCandidatoIdentidadZkteco.Ausente, [])
+                ]
+            }
+        };
+        var propuestaDuplicada = await Servicio().PrepararAsync(duplicada);
+        await Should.ThrowAsync<ReglaNegocioException>(() =>
+            Servicio().AsignarTrabajadorManualAsync(new(
+                propuestaDuplicada.ConciliacionId,
+                propuestaDuplicada.Version,
+                propuestaDuplicada.Decisiones[0].DecisionId,
+                trabajador.Id)));
+
+        var propuesta = await PrepararAsync("20", null, evidenciaDocumental: false);
+        await AsignarAsync(trabajador.Id, EquipoOtroId, "30", FechaFutura, null);
+        await Should.ThrowAsync<ReglaNegocioException>(() => AsignarManualAsync(propuesta, trabajador.Id));
+    }
+
+    [Fact]
+    public async Task Seleccion_manual_rechaza_manipulacion_y_version_concurrente()
+    {
+        var trabajador = await TrabajadorAsync("87654321");
+        var propuesta = await PrepararAsync("15", null, evidenciaDocumental: false);
+        await Should.ThrowAsync<ReglaNegocioException>(() => Servicio().AsignarTrabajadorManualAsync(new(
+            propuesta.ConciliacionId, propuesta.Version, propuesta.Decisiones.Single().DecisionId + 999, trabajador.Id)));
+
+        await AsignarManualAsync(propuesta, trabajador.Id);
+        await Should.ThrowAsync<ReglaNegocioException>(() => AsignarManualAsync(propuesta, trabajador.Id));
+    }
+
+    [Fact]
+    public async Task Lote_mixto_permite_confirmar_solo_la_seleccion_manual()
+    {
+        await TrabajadorAsync("12345678");
+        var manual = await TrabajadorAsync("87654321");
+        var solicitudBase = Request("15", "12345678", evidenciaDocumental: false);
+        var solicitud = solicitudBase with
+        {
+            Lectura = solicitudBase.Lectura with
+            {
+                Usuarios =
+                [
+                    solicitudBase.Lectura.Usuarios.Single(),
+                    new(2, 2, "16", null, false, false,
+                        EstadoRegistroUsuarioZkteco.LeidoConAdvertencias,
+                        EstadoCandidatoIdentidadZkteco.Ausente, [])
+                ]
+            }
+        };
+        var propuesta = await Servicio().PrepararAsync(solicitud);
+        var decisionManual = propuesta.Decisiones.Single(d => d.Resultado == "RevisionManual");
+        var actualizada = await Servicio().AsignarTrabajadorManualAsync(new(
+            propuesta.ConciliacionId, propuesta.Version, decisionManual.DecisionId, manual.Id));
+
+        var resultado = await Servicio().ConfirmarLoteAsync(new(
+            actualizada.ConciliacionId, actualizada.Version, [decisionManual.DecisionId]));
+
+        resultado.Resultados.Single().Resultado.ShouldBe("Creada");
+        (await contexto.AsignacionesMarcador.CountAsync()).ShouldBe(1);
+        (await contexto.DecisionesVinculacionBiometrica.CountAsync(
+            d => d.Resultado == ResultadoDecisionVinculacion.Pendiente)).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task Confirmacion_revalida_identidad_de_seleccion_manual()
+    {
+        var trabajador = await TrabajadorAsync("87654321");
+        var actualizada = await AsignarManualAsync(
+            await PrepararAsync("15", null, evidenciaDocumental: false), trabajador.Id);
+        trabajador.NumeroDocumento = "87654320";
+        await contexto.SaveChangesAsync();
+
+        var resultado = await ConfirmarAsync(actualizada);
+
+        resultado.Resultados.Single().Resultado.ShouldBe("EvidenciaInsuficiente");
+        (await contexto.AsignacionesMarcador.CountAsync()).ShouldBe(0);
+    }
+
     public void Dispose()
     {
         contexto.Dispose();
@@ -651,13 +913,23 @@ public sealed class ServicioConfirmacionVinculacionBiometricaTests : IDisposable
             propuesta.Version,
             propuesta.Decisiones.Select(d => d.DecisionId).ToArray()));
 
+    private async Task<PropuestaConfirmacionBiometricaDto> AsignarManualAsync(
+        PropuestaConfirmacionBiometricaDto propuesta,
+        long trabajadorId) =>
+        await Servicio().AsignarTrabajadorManualAsync(new(
+            propuesta.ConciliacionId,
+            propuesta.Version,
+            propuesta.Decisiones.Single(d => d.Resultado == "RevisionManual").DecisionId,
+            trabajadorId));
+
     private async Task<Trabajador> TrabajadorAsync(string documento, DateOnly? ingreso = null)
         => await CrearTrabajadorEnAsync(contexto, documento, ingreso);
 
     private static async Task<Trabajador> CrearTrabajadorEnAsync(
         MarcacionDbContext db,
         string documento,
-        DateOnly? ingreso = null)
+        DateOnly? ingreso = null,
+        long plantaId = 1)
     {
         var trabajador = new Trabajador
         {
@@ -668,13 +940,13 @@ public sealed class ServicioConfirmacionVinculacionBiometricaTests : IDisposable
             Nombres = "PRUEBA",
             Sexo = Sexo.Femenino,
             EmpresaId = 1,
-            PlantaId = 1,
+            PlantaId = plantaId,
             TipoPlanilla = TipoPlanilla.Empleado,
             PuestoId = 1,
             FechaIngreso = ingreso ?? DateOnly.FromDateTime(DateTime.Today)
         };
         var periodo = new PeriodoLaboral { EmpresaId = 1, FechaIngreso = trabajador.FechaIngreso };
-        periodo.AsignacionesPlanta.Add(new AsignacionPlanta { PlantaId = 1, FechaInicio = trabajador.FechaIngreso });
+        periodo.AsignacionesPlanta.Add(new AsignacionPlanta { PlantaId = plantaId, FechaInicio = trabajador.FechaIngreso });
         trabajador.PeriodosLaborales.Add(periodo);
         db.Trabajadores.Add(trabajador);
         await db.SaveChangesAsync();

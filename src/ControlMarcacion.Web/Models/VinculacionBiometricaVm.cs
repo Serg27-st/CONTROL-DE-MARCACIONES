@@ -48,6 +48,7 @@ public sealed class PrevisualizacionVinculacionBiometricaVm
     public DateTime ExpiraEn { get; init; }
     public string Equipo { get; init; } = string.Empty;
     public string Planta { get; init; } = string.Empty;
+    public long PlantaId { get; init; }
     public string Formato { get; init; } = string.Empty;
     public string HuellaSha256 { get; init; } = string.Empty;
     public long TamanoBytes { get; init; }
@@ -58,6 +59,14 @@ public sealed class PrevisualizacionVinculacionBiometricaVm
     public int YaVinculados => Filas.Count(f => f.Resultado == "YaVinculada");
     public int Conflictos => Filas.Count(f => f.Resultado == "ConflictoVigencia");
     public int RevisionManual => Filas.Count(f => !f.EsConfirmable && f.Resultado != "YaVinculada" && f.Resultado != "ConflictoVigencia");
+}
+
+public sealed class AsignarTrabajadorManualBiometricoVm
+{
+    public Guid ConciliacionId { get; set; }
+    public int Version { get; set; }
+    public long DecisionId { get; set; }
+    public long TrabajadorId { get; set; }
 }
 
 public sealed class RevisarVinculacionesBiometricasVm

@@ -95,6 +95,15 @@
         }
     </div>
 
+    <div class="en-linea">
+        @if (Model.PeriodoId is { } periodoVersiones)
+        {
+            @* Versiones finales congeladas del periodo: consulta, comparación y descarga del Excel histórico. *@
+            <a class="boton boton-secundario" asp-action="Versiones" asp-route-periodoId="@periodoVersiones">
+                Generar Excel final
+            </a>
+        }
+
     @if (Model.PeriodoSeleccionado is { EstaAbierto: true } abierto)
     {
         <div class="en-linea">
@@ -112,7 +121,18 @@
             </form>
         </div>
     }
+    </div>
 </div>
+
+@if (Model.Afectados is { Hay: true } afectados && Model.PeriodoSeleccionado is { EstaAbierto: true } porRecalcular)
+{
+    @* Mecanismo: el turno con que se calculó cada día se compara con el que la programación de hoy
+       da a esa fecha (DetectorTareosAfectados). Solo avisa de lo que de verdad cambió. *@
+    <div class="aviso aviso-error" role="status">
+        <strong>Requiere recálculo:</strong> @afectados.Resumen.
+        Use «Recalcular @porRecalcular.Codigo» para actualizar el tareo de trabajo.
+    </div>
+}
 
 @if (Model.Periodos.Count == 0)
 {
@@ -490,6 +510,10 @@
                         <tr class="fila-trabajador">
                             <th colspan="12" scope="colgroup">
                                 <span class="trabajador-nombre">@persona.Trabajador</span>
+                                @if (Model.Afectados.TrabajadorIds.Contains(persona.TrabajadorId))
+                                {
+                                    <span class="etiqueta etiqueta-incompleto" title="Su programación de turno cambió después de calcular">Requiere recálculo</span>
+                                }
                                 @* El aparato va junto al ID: con dos equipos en una planta,
                                    «ID 14» a secas lo llevan dos personas distintas. *@
                                 <span class="trabajador-id">ID @(persona.IdMarcador ?? "—")@(persona.Equipo is null ? "" : " · " + persona.Equipo)</span>

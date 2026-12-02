@@ -80,16 +80,15 @@ public class Turno : EntidadBase
     /// umbral (15:00 para GCA), no se descuenta refrigerio porque es física y
     /// administrativamente implausible que el trabajador lo haya tomado en una jornada de
     /// 8 horas sin interrupción formal. Si la salida es estrictamente mayor que el umbral,
-    /// el refrigerio se descuenta normal (ventana si está declarada, escalar si no).
+    /// se descuentan los minutos completos configurados.
     /// </para>
     /// <para>
     /// Nulo: el refrigerio se descuenta siempre, como en F2. Es el valor por omisión y la
     /// vía de retrocompatibilidad para el DIU histórico L-V.
     /// </para>
     /// <para>
-    /// ⚠️ Punto de validación con Planillas: el umbral inclusivo (≤) introduce un salto de
-    /// minutos reconocidos entre 15:00 y 15:01 (en DIU, de 480 a 436). GCA debe confirmar
-    /// que acepta esa discontinuidad antes de activar la regla en producción.
+    /// GCA acepta la discontinuidad del umbral inclusivo (≤), de 480 a 436 minutos
+    /// reconocidos entre las 15:00 y las 15:01 con 45 minutos de refrigerio.
     /// </para>
     /// </remarks>
     public TimeOnly? UmbralSalidaRefrigerio { get; set; }
@@ -187,6 +186,11 @@ public class Turno : EntidadBase
     /// Es la principal fuente de errores en los sistemas de asistencia.
     /// </remarks>
     public bool CruzaMedianoche => HoraFin <= HoraInicio;
+
+    /// <summary>La configuración diurna habilita el refrigerio condicional para el sábado extraordinario.</summary>
+    public bool AplicaUmbralRefrigerioSabado() => !CruzaMedianoche
+        && (DiasAplicables & DiasSemana.Sabado) != 0
+        && UmbralSalidaRefrigerio is { } umbral && umbral > HoraInicio && umbral <= HoraFin;
 
     /// <summary>Duración bruta del turno en minutos, sin descontar el refrigerio.</summary>
     public int DuracionBrutaMinutos => CruzaMedianoche

@@ -147,7 +147,7 @@ public class ExportadorTareoFinalTests
 
         hoja.Cell("A1").GetString().ShouldBe("CA OUTSOURCING SAC");
         hoja.Cell("A2").GetString().ShouldBe("TAREO MENSUAL (OPERARIOS)");
-        hoja.Cell("A3").GetString().ShouldBe("MES: NOVIEMBRE");
+        hoja.Cell("A3").GetString().ShouldBe("MES: NOVIEMBRE (PERIODO DEL 01/11/2024 AL 30/11/2024)");
         hoja.Cell("AF3").GetString().ShouldBe("DEL");
         hoja.Cell("AG3").GetDateTime().ShouldBe(new DateTime(2024, 11, 1));
         hoja.Cell("AJ3").GetDateTime().ShouldBe(new DateTime(2024, 11, 30));
@@ -483,9 +483,9 @@ public class ExportadorTareoFinalTests
         hoja.Cell("A2").GetString().ShouldBe("N°");
         hoja.Cell("D2").GetString().ShouldBe("DIAS");
 
-        // Las columnas de reparto se titulan con el mes: cambian en cada emisión.
-        hoja.Cell("G2").GetString().ShouldBe("Noviembre");
-        hoja.Cell("H2").GetString().ShouldBe("Diciembre");
+        // F5-C3.1: las columnas de reparto dicen DENTRO y FUERA del periodo, con sus fechas reales (no el nombre del mes).
+        hoja.Cell("G2").GetString().ShouldBe("DIAS EN EL PERIODO (01/11–30/11)");
+        hoja.Cell("H2").GetString().ShouldBe("DIAS FUERA DEL PERIODO");
         hoja.Cell("I2").GetString().ShouldBe("RETORNO");
 
         hoja.Cell("G3").GetDouble().ShouldBe(13);
@@ -497,6 +497,91 @@ public class ExportadorTareoFinalTests
         hoja.Cell("A6").GetString().ShouldBe("MES");
         hoja.Cell("G6").GetString().ShouldBe("CONTINGENCIA");
         hoja.Cell("G7").GetString().ShouldBe("LICENCIA CON GOCE");
+    }
+
+    // ═════════════════ F5-C3.1: rótulos con las fechas reales del periodo ═════════════════
+
+    private static readonly string[] NombresDeMes = ["Octubre", "Noviembre", "Diciembre"];
+
+    /// <summary>Periodo configurable 26/10–25/11: el nombre del mes (OCTUBRE) no dice qué días cubre.</summary>
+    private static TareoFinalDto TareoCorte2625(
+        IReadOnlyList<FilaDescansoMedicoDto>? descansos = null,
+        IReadOnlyList<FilaVacacionesDto>? vacaciones = null,
+        IReadOnlyList<FilaLicenciaDto>? licencias = null) =>
+        new("CA OUTSOURCING SAC", "OCTUBRE", new DateOnly(2026, 10, 26), new DateOnly(2026, 11, 25),
+            [Fila()], descansos ?? [], vacaciones ?? [], licencias ?? []);
+
+    [Fact]
+    public void Con_un_corte_26_a_25_el_encabezado_declara_las_fechas_reales_y_no_solo_el_mes()
+    {
+        using var libro = Exportar(TareoCorte2625());
+        var hoja = libro.Worksheet("Tareo");
+
+        hoja.Cell("A3").GetString().ShouldBe("MES: OCTUBRE (PERIODO DEL 26/10/2026 AL 25/11/2026)");
+        hoja.Cell("AG3").GetDateTime().ShouldBe(new DateTime(2026, 10, 26));
+        hoja.Cell("AJ3").GetDateTime().ShouldBe(new DateTime(2026, 11, 25));
+
+        // El rótulo largo no ensancha la columna «N°»: se escribe después del autoajuste.
+        hoja.Column(1).Width.ShouldBeLessThan(40);
+        // Y no mueve nada: los títulos de columna siguen en su sitio.
+        hoja.Cell("A4").GetString().ShouldBe("N°");
+        hoja.Cell("B4").GetString().ShouldBe("DNI");
+    }
+
+    [Fact]
+    public void Las_vacaciones_que_cruzan_el_corte_se_rotulan_dentro_y_fuera_del_periodo_con_los_mismos_datos_y_posiciones()
+    {
+        // 20/11 a 30/11: 6 días dentro del periodo 26/10–25/11 y 5 fuera.
+        var vacacion = new FilaVacacionesDto(
+            1, "71518991", "HURTADO GUERRERO, ELCIRA", 11,
+            new DateOnly(2026, 11, 20), new DateOnly(2026, 11, 30), 6, 5, new DateOnly(2026, 12, 1));
+
+        using var libro = Exportar(TareoCorte2625(vacaciones: [vacacion]));
+        var hoja = libro.Worksheet("Vacaciones-Licencias");
+
+        hoja.Cell("A1").GetString().ShouldBe("VACACIONES");
+        hoja.Cell("G2").GetString().ShouldBe("DIAS EN EL PERIODO (26/10–25/11)");
+        hoja.Cell("H2").GetString().ShouldBe("DIAS FUERA DEL PERIODO");
+        hoja.Cell("I2").GetString().ShouldBe("RETORNO");
+
+        // Los datos no cambian de columna: G = dentro del periodo, H = el resto de la duración.
+        hoja.Cell("D3").GetDouble().ShouldBe(11);
+        hoja.Cell("G3").GetDouble().ShouldBe(6);
+        hoja.Cell("H3").GetDouble().ShouldBe(5);
+        (hoja.Cell("G3").GetDouble() + hoja.Cell("H3").GetDouble()).ShouldBe(hoja.Cell("D3").GetDouble());
+
+        // Ningún título de las dos columnas es un nombre de mes.
+        new[] { hoja.Cell("G2").GetString(), hoja.Cell("H2").GetString() }
+            .ShouldAllBe(t => !NombresDeMes.Any(m => t.Contains(m, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    [Fact]
+    public void Descanso_medico_y_licencias_aclaran_que_los_dias_en_el_mes_son_los_del_periodo_sin_tocar_sus_columnas()
+    {
+        var descanso = new FilaDescansoMedicoDto(
+            "OCTUBRE", "CA OUTSOURCING SAC", "PLANTA 1", "73616983",
+            "TAIPE VARGAS, EMERSON", new DateOnly(2026, 11, 20), new DateOnly(2026, 11, 28),
+            6, "ENFERMEDAD COMUN", null, "ESSALUD", "DESCANSO MEDICO");
+        var licencia = new FilaLicenciaDto(
+            "OCTUBRE", "44692612", "AGUIRRE CRUZ, GLADYS",
+            new DateOnly(2026, 11, 1), new DateOnly(2026, 11, 30), 25,
+            "LICENCIA CON GOCE", null, null, null);
+
+        using var libro = Exportar(TareoCorte2625(descansos: [descanso], licencias: [licencia]));
+
+        var dm = libro.Worksheet("Descanso Medico");
+        dm.Cell("A2").GetString().ShouldContain("26/10/2026");
+        dm.Cell("A2").GetString().ShouldContain("25/11/2026");
+        dm.Cell("A4").GetString().ShouldBe("MES");
+        dm.Cell("H4").GetString().ShouldBe("DIAS EN EL MES");
+        dm.Cell("H5").GetDouble().ShouldBe(6);
+        dm.Column(1).Width.ShouldBeLessThan(40, "la nota de la fila 2 no ensancha la columna MES");
+
+        var vl = libro.Worksheet("Vacaciones-Licencias");
+        vl.Cell("A4").GetString().ShouldBe("LICENCIAS");
+        vl.Cell("C4").GetString().ShouldBe("Días dentro del periodo 26/10–25/11");
+        vl.Cell("F5").GetString().ShouldBe("DIAS EN EL MES");
+        vl.Cell("F6").GetDouble().ShouldBe(25);
     }
 
     [Fact]

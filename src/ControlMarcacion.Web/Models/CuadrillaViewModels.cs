@@ -16,6 +16,10 @@ public sealed class ListaCuadrillasVm
     public bool IncluirInactivas { get; init; }
 
     public DateOnly Hoy { get; init; }
+    public string? Buscar { get; init; }
+    public long? PlantaId { get; init; }
+    public string Estado { get; init; } = "activas";
+    public IReadOnlyList<OpcionDto> Plantas { get; init; } = [];
 }
 
 /// <summary>Alta y edición de una cuadrilla: código, nombre y planta.</summary>
@@ -24,6 +28,18 @@ public sealed class EditarCuadrillaVm
     public GuardarCuadrillaRequest Datos { get; set; } = new();
 
     public bool EsNuevo => Datos.Id is null;
+    public bool Flujo { get; set; }
+    [ValidateNever]
+    public ProgramarCuadrillaDatosVm Rotacion { get; set; } = new();
+    public long[] TrabajadorIds { get; set; } = [];
+    public string? Comprobante { get; set; }
+    public bool Confirma { get; set; }
+    [BindNever, ValidateNever]
+    public RevisionCuadrillaDto? Revision { get; set; }
+    [BindNever, ValidateNever]
+    public IReadOnlyList<CandidatoCuadrillaDto> Candidatos { get; set; } = [];
+    [BindNever, ValidateNever]
+    public IReadOnlyList<OpcionDto> Turnos { get; set; } = [];
 
     [BindNever]
     [ValidateNever]
@@ -44,16 +60,40 @@ public sealed class DetalleCuadrillaVm
 
     public IReadOnlyList<CandidatoCuadrillaDto> Candidatos { get; init; } = [];
 
+    public DateOnly FechaIntegrantes { get; init; }
+
     public DateOnly Hoy { get; init; }
+    public string Seccion { get; init; } = "integrantes";
+    public IReadOnlyList<JornadaCuadrillaDto> Jornadas { get; init; } = [];
+    public IReadOnlyList<EventoCuadrillaDto> Movimientos { get; init; } = [];
+    public RevisionCuadrillaDto? RevisionIntegrantes { get; set; }
+    public string? ComprobanteIntegrantes { get; set; }
+    public IReadOnlyCollection<long> SeleccionIntegrantes { get; set; } = [];
+    public CorrerRotacionRequest? Desplazamiento { get; set; }
+    public RevisionCuadrillaDto? RevisionDesplazamiento { get; set; }
+    public string? ComprobanteDesplazamiento { get; set; }
 }
 
 /// <summary>Formulario del ciclo: desde qué día y qué tramos.</summary>
 public sealed class ProgramarCuadrillaVm
 {
     /// <summary>Filas de tramo que ofrece el formulario. Las vacías se ignoran.</summary>
-    public const int FilasDeTramo = 6;
+    public const int FilasDeTramo = 12;
 
     public ProgramarCuadrillaDatosVm Datos { get; set; } = new();
+    public OperacionCuadrilla Operacion { get; set; }
+    public long TrabajadorId { get; set; }
+    public long DestinoId { get; set; }
+    [StringLength(300)]
+    public string? Motivo { get; set; }
+    public string? Comprobante { get; set; }
+    public bool Confirma { get; set; }
+    [BindNever, ValidateNever]
+    public RevisionCuadrillaDto? Revision { get; set; }
+    [BindNever, ValidateNever]
+    public IReadOnlyList<CuadrillaListaDto> Destinos { get; set; } = [];
+    [BindNever, ValidateNever]
+    public IReadOnlyList<IntegranteCuadrillaDto> Integrantes { get; set; } = [];
 
     [BindNever]
     [ValidateNever]
@@ -63,6 +103,8 @@ public sealed class ProgramarCuadrillaVm
     [ValidateNever]
     public IReadOnlyList<OpcionDto> Turnos { get; set; } = [];
 }
+
+public enum OperacionCuadrilla { Permanente, Temporal, Sustitucion, Traslado }
 
 /// <summary>
 /// Modelo de binding del formulario. No expone directamente el DTO de Application: MVC
@@ -74,6 +116,17 @@ public sealed class ProgramarCuadrillaDatosVm
 
     [Required(ErrorMessage = "Indique desde qué fecha rige el ciclo.")]
     public DateOnly? Desde { get; set; }
+    public DateOnly? Hasta { get; set; }
+    public DateOnly? FechaAncla { get; set; }
+    public ModalidadProgramacionCuadrilla? Modalidad { get; set; }
+    public DecisionFaseRotacion Fase { get; set; }
+    public bool UsaPlantilla { get; set; }
+    public long? TurnoDiurnoId { get; set; }
+    public long? TurnoNocturnoId { get; set; }
+    public DayOfWeek DiaDescanso { get; set; } = DayOfWeek.Sunday;
+
+    [BindNever, ValidateNever]
+    public IReadOnlyList<OpcionDto> Turnos { get; set; } = [];
 
     public List<TramoProgramadoVm> Tramos { get; set; } = [];
 }
